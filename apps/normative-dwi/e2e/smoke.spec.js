@@ -16,7 +16,7 @@ test("shared app bar owns information actions and theme", async ({ page }) => {
   await expect(page.locator("#controls > #aboutBtn")).toBeHidden();
   await bar.getByRole("button", { name: "About", exact: true }).click();
   await expect(page.locator("#infoDialog")).toBeVisible();
-  await expect(page.locator("#infoDialog")).toContainText("harmonised to UK Biobank");
+  await expect(page.locator("#infoDialog")).toContainText("Site effects are not removed");
   await page.locator("#infoDialog").getByRole("button", { name: "Close" }).click();
 });
 

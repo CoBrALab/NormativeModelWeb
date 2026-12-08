@@ -46,20 +46,27 @@ export function parseCovariates(age, sex) {
 /** Output file name for a marker's z-map. */
 export const zmapFileName = (marker) => `${marker}_zscore.nii.gz`;
 
-/** Overall training range of age over the scored voxels, for the clamping warning. */
-export function trainingRange(covRanges, valid) {
-  let min = Infinity;
-  let max = -Infinity;
-  for (let v = 0; v < valid.length; v++) {
-    if (!valid[v]) continue;
-    min = Math.min(min, covRanges[2 * v]);
-    max = Math.max(max, covRanges[2 * v + 1]);
-  }
-  return Number.isFinite(min) ? { min, max } : null;
+/** Output file name for a marker's out-of-range mask. */
+export const outsideFileName = (marker) => `${marker}_outside_range.nii.gz`;
+
+const TISSUE_TOKENS = { PROBCSF: "probCSF", CSF: "probCSF", PROBWM: "probWM", WM: "probWM" };
+
+/** The tissue probability a file name names (probCSF or probWM, e.g. maps_UKB_probCSF.nii.gz), or null. */
+export function guessTissue(fileName) {
+  const tokens = fileName.replace(/\.nii(\.gz)?$/i, "").toUpperCase().split(/[^A-Z0-9]+/);
+  const found = new Set(tokens.map((t) => TISSUE_TOKENS[t]).filter(Boolean));
+  return found.size === 1 ? [...found][0] : null;
 }
 
-/** One status line about age clamping, or null when nothing was clamped. */
-export function clampingNotice(age, clamped, range) {
-  if (!clamped || !range) return null;
-  return `Age ${age} is outside the model's ${Math.round(range.min)}–${Math.round(range.max)} range; scored at the nearest age`;
+/** One status line per covariate that was clamped into the training range somewhere, or none. */
+export function clampingNotices(covariates, counts) {
+  const notices = [];
+  if (counts.clamped.Age) notices.push(`Age ${covariates.age} is outside the training range at ${counts.clamped.Age.toLocaleString("en")} voxels; scored at the range's nearest end`);
+  for (const [name, label] of [["probCSF", "CSF"], ["probWM", "WM"]]) {
+    if (counts.clamped[name]) notices.push(`${label} probability outside the training range at ${counts.clamped[name].toLocaleString("en")} voxels; scored at the range's nearest end`);
+  }
+  return notices;
 }
+
+/** The levels a subject is scored at, as "Sex=0, Scanner=cheadle, Sequence=UKB". */
+export const levelsText = (levels) => Object.entries(levels).map(([effect, level]) => `${effect}=${level}`).join(", ");

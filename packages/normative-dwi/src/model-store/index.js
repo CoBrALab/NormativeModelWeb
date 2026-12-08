@@ -1,29 +1,39 @@
-// ModelStore: open an nmzarr store (format 0.1) and read one marker's voxel
-// models as typed arrays. Hides zarrita, sharding and codecs, consolidated
-// metadata and where the bytes come from. Caching is the caller's: a URL
-// source takes the fetch to use (the web app passes its persistent cache).
+// ModelStore: open an nmzarr store (format 0.3, nm_pipeline
+// docs/nmzarr/reference/format.md) and stream one marker's voxel models, a
+// shard at a time, as typed arrays. Hides zarrita, sharding and codecs,
+// consolidated metadata and where the bytes come from. Caching is the
+// caller's: a URL source takes the fetch to use (the web app passes its
+// persistent cache).
+//
+// A marker is never held whole: with D = 25, A_triu alone is ~790 MB for
+// the UK Biobank grid.
 import * as zarr from "zarrita";
 import { MARKERS } from "../model.js";
 import { checkDesign } from "./design.js";
 import { directoryStore } from "./directory-store.js";
 
-export const FORMAT_VERSION = "0.1";
+export const FORMAT_VERSION = "0.3";
+const BLOCK_CHUNKS = 4;
 
-// The predict arrays only (proc_nm/opt_inference docs/reference/format.md);
-// N, nlZ, gamma, *_minmax and be_cov_ranges are never fetched. Every width is
-// checked, so a store with another layout fails here instead of being read
-// past each voxel's row.
+// The arrays the kernel reads; gamma (a copy of part of hyp), the minmax
+// arrays, be_cov_ranges, N and nlZ are never fetched. Every width is checked,
+// so a store with another layout fails here instead of being read past each
+// voxel's row.
 const FIELDS = [
   { key: "hasModel", array: "has_model", dtype: "bool", width: () => 1 },
+  { key: "covUsed", array: "cov_used", dtype: "bool", width: ({ nCov }) => nCov },
+  { key: "nWeights", array: "n_weights", dtype: "int16", width: () => 1 },
+  { key: "nVarWeights", array: "n_var_weights", dtype: "int16", width: () => 1 },
   { key: "m", array: "m", dtype: "float64", width: ({ D }) => D },
   { key: "aTriu", array: "A_triu", dtype: "float64", width: ({ D }) => (D * (D + 1)) / 2 },
-  { key: "hyp", array: "hyp", dtype: "float64", width: () => 5 },
-  { key: "meanKnots", array: "mean_knots", dtype: "float64", width: ({ nKnots }) => nKnots },
-  { key: "inscaler", array: "inscaler", dtype: "float64", width: () => 4 },
+  { key: "hyp", array: "hyp", dtype: "float64", width: ({ nHyp }) => nHyp },
+  { key: "meanKnots", array: "mean_knots", dtype: "float64", width: ({ nCov, nKnots }) => nCov * nKnots },
+  { key: "inscaler", array: "inscaler", dtype: "float64", width: ({ nCov }) => nCov * 4 },
   { key: "outscaler", array: "outscaler", dtype: "float64", width: () => 4 },
   { key: "beMap", array: "be_map", dtype: "int16", width: ({ nBe }) => nBe },
-  { key: "covRanges", array: "cov_ranges", dtype: "float64", width: () => 2 },
+  { key: "covRanges", array: "cov_ranges", dtype: "float64", width: ({ nCov }) => nCov * 2 },
 ];
+
 
 function baseStore(source) {
   switch (source.kind) {
@@ -45,6 +55,12 @@ function bytesOf(data) {
   if (data instanceof Uint8Array) return data;
   if (data instanceof zarr.BoolArray) return new Uint8Array(data.buffer);
   throw new Error("Unexpected boolean array encoding");
+}
+
+async function readRows(array, dtype, start, stop, signal) {
+  const selection = [zarr.slice(start, stop), ...array.shape.slice(1).map(() => null)];
+  const chunk = await zarr.get(array, selection, { signal });
+  return dtype === "bool" ? bytesOf(chunk.data) : chunk.data;
 }
 
 export async function openModelStore(source) {
@@ -76,59 +92,71 @@ export async function openModelStore(source) {
   };
   if (grid.ijk.length !== 3 * nVox) throw new Error(`${label}: ijk does not hold ${nVox} voxels`);
 
+  /**
+   * One marker's models: its design (sizes, covariates, level columns), the
+   * training rows of each level summed over its modelled voxels, and
+   * blocks(), which reads the voxel models one shard at a time.
+   */
   async function loadMarker(marker, options = {}) {
     if (!markers.includes(marker)) throw new Error(`${label} has no ${marker} models`);
     const group = await zarr.open.v3(root.resolve(marker), { kind: "group" });
     const groupAttrs = group.attrs;
     checkDesign(marker, groupAttrs);
-    const columns = [...groupAttrs.be_level_columns];
-    const nKnots = groupAttrs.basis_mean.nknots + 2 * groupAttrs.basis_mean.degree;
-    const dims = { nKnots, nBe: columns.length, D: nKnots - 4 + 1 + columns.length };
-    const arrays = await Promise.all(
-      FIELDS.map(async (field) => {
-        const array = await zarr.open.v3(group.resolve(field.array), { kind: "array" });
-        if (array.dtype !== field.dtype) throw new Error(`${marker}/${field.array}: expected ${field.dtype}, found ${array.dtype}`);
-        if (array.shape[0] !== nVox) throw new Error(`${marker}/${field.array}: expected ${nVox} rows`);
-        const width = array.shape.slice(1).reduce((a, b) => a * b, 1);
-        const expected = field.width(dims);
-        if (width !== expected) throw new Error(`${marker}/${field.array}: expected ${expected} values per voxel, found ${width}`);
-        return { field, array, width };
-      }),
-    );
+    const d = groupAttrs.dims;
+    const covariates = [...groupAttrs.covariates];
+    const beLevelColumns = [...groupAttrs.be_level_columns];
+    const dims = { D: d.D, nHyp: d.n_hyp, nKnots: d.n_knots, nCov: covariates.length, nBe: beLevelColumns.length };
+    if (d.n_cov !== dims.nCov || d.n_be_levels !== dims.nBe) throw new Error(`${marker}: dims do not match its covariates and level columns`);
 
-    // Read shard by shard so progress means something: A_triu alone is ~75 MB.
-    const step = arrays[0].array.chunks[0];
-    const totalBytes = arrays.reduce((sum, a) => sum + a.width * nVox * (a.field.dtype === "float64" ? 8 : a.field.dtype === "int16" ? 2 : 1), 0);
-    let doneBytes = 0;
-    const out = {};
-    for (const { field, array, width } of arrays) {
-      const target = field.dtype === "float64" ? new Float64Array(nVox * width) : field.dtype === "int16" ? new Int16Array(nVox * width) : new Uint8Array(nVox);
-      const perVoxelBytes = target.BYTES_PER_ELEMENT * width;
+    const open = async (name, dtype, width) => {
+      const array = await zarr.open.v3(group.resolve(name), { kind: "array" });
+      if (array.dtype !== dtype) throw new Error(`${marker}/${name}: expected ${dtype}, found ${array.dtype}`);
+      if (array.shape[0] !== nVox) throw new Error(`${marker}/${name}: expected ${nVox} rows`);
+      const found = array.shape.slice(1).reduce((a, b) => a * b, 1);
+      if (found !== width) throw new Error(`${marker}/${name}: expected ${width} values per voxel, found ${found}`);
+      return array;
+    };
+    const arrays = await Promise.all(FIELDS.map(async (field) => ({ field, width: field.width(dims), array: await open(field.array, field.dtype, field.width(dims)) })));
+    // Blocks of BLOCK_CHUNKS inner chunks (zarrita's `chunks` is the inner
+    // chunk of a sharded array): 16,384 voxels, ~45 MB of parameters, for the
+    // UK Biobank store. Whole shards (65,536) are ~30% faster but triple the
+    // peak memory, which matters more in a browser tab.
+    const step = BLOCK_CHUNKS * arrays[0].array.chunks[0];
+
+    // Level totals for applyLevels: be_counts summed over modelled voxels.
+    // be_counts and has_model are small (~7 MB together for UK Biobank).
+    const counts = await open("be_counts", "int32", dims.nBe);
+    const levelTotals = new Float64Array(dims.nBe);
+    for (let start = 0; start < nVox; start += step) {
+      options.signal?.throwIfAborted();
+      const stop = Math.min(start + step, nVox);
+      const [has, rows] = await Promise.all([readRows(arrays[0].array, "bool", start, stop, options.signal), readRows(counts, "int32", start, stop, options.signal)]);
+      for (let v = 0; v < stop - start; v++) if (has[v]) for (let c = 0; c < dims.nBe; c++) levelTotals[c] += rows[v * dims.nBe + c];
+    }
+
+    /** The voxel models, one shard per block, in voxel order. */
+    async function* blocks({ signal, onProgress } = {}) {
       for (let start = 0; start < nVox; start += step) {
-        options.signal?.throwIfAborted();
+        signal?.throwIfAborted();
         const stop = Math.min(start + step, nVox);
-        const selection = [zarr.slice(start, stop), ...array.shape.slice(1).map(() => null)];
-        const chunk = await zarr.get(array, selection, { signal: options.signal });
-        const values = field.dtype === "bool" ? bytesOf(chunk.data) : chunk.data;
-        target.set(values, start * width);
-        doneBytes += (stop - start) * perVoxelBytes;
-        options.onProgress?.(doneBytes / totalBytes);
+        const values = await Promise.all(arrays.map(({ field, array }) => readRows(array, field.dtype, start, stop, signal)));
+        const block = { start, stop };
+        arrays.forEach(({ field }, k) => (block[field.key] = values[k]));
+        onProgress?.(stop / nVox);
+        yield block;
       }
-      out[field.key] = target;
     }
 
-    // Each be_map entry of a modelled voxel picks a one-hot design column; one
-    // out of range would silently overwrite another coefficient (or index past
-    // it on the GPU). Unmodelled voxels hold the fill value (-1 in real stores).
-    const { beMap, hasModel } = out;
-    for (let v = 0; v < nVox; v++) {
-      if (!hasModel[v]) continue;
-      for (let c = 0; c < dims.nBe; c++) {
-        const column = beMap[v * dims.nBe + c];
-        if (column < 0 || column >= dims.nBe) throw new Error(`${marker}/be_map: voxel ${v} names design column ${column}, outside 0–${dims.nBe - 1}`);
-      }
-    }
-    return { marker, nVox, nKnots, beLevelColumns: columns, ...out };
+    return {
+      marker,
+      nVox,
+      ...dims,
+      covariates,
+      batchEffectDims: [...groupAttrs.batch_effect_dims],
+      beLevelColumns,
+      levelTotals,
+      blocks,
+    };
   }
 
   return { label, family: String(attrs.family), markers, grid, loadMarker };

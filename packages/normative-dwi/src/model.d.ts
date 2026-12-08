@@ -1,6 +1,14 @@
 export const MARKERS: readonly ["FA", "MD", "ICVF", "ISOVF", "OD"];
 export type Marker = (typeof MARKERS)[number];
 
+/** Every covariate a voxel model may use, in the store's n_cov order. */
+export const COVARIATES: readonly ["Age", "probCSF", "probWM"];
+export type Covariate = (typeof COVARIATES)[number];
+export const TISSUE_COVARIATES: readonly ["probCSF", "probWM"];
+export type TissueCovariate = (typeof TISSUE_COVARIATES)[number];
+/** A tissue probability p enters the model as log(p + LOG_OFFSET). */
+export const LOG_OFFSET: number;
+
 export type Sex = "female" | "male";
 
 /** The subject's covariates as entered; age in years. */
@@ -11,6 +19,8 @@ export interface Covariates {
 
 /** Store batch-effect level for a sex ("Sex=0" is female in the UK Biobank models). */
 export function sexLevel(sex: Sex): string;
+/** Bit of a covariate in an out-of-range mask: Age 1, probCSF 2, probWM 4. */
+export function covariateBit(name: Covariate): number;
 
 /** Template space: the grid every map and voxel model lives on. */
 export interface Grid {
@@ -24,42 +34,81 @@ export interface Grid {
 }
 
 /**
- * One marker's voxel models, struct-of-arrays, row j = store voxel j.
- * Layout and meaning follow nmzarr format 0.1 (CoBrALab proc_nm, not public yet: opt_inference docs/reference/format.md).
+ * The voxel models of voxels [start, stop), struct-of-arrays, row r = store
+ * voxel start + r. Layout and meaning follow nmzarr format 0.3
+ * (nm_pipeline docs/nmzarr/reference/format.md); rows are padded to D.
  */
-export interface MarkerParams {
-  marker: Marker;
-  nVox: number;
-  /** Mean B-spline knots per voxel (cubic, so nKnots − 4 basis functions). */
-  nKnots: number;
-  /** Batch-effect level names in be_map column order, e.g. ["Sex=0", "Sex=1"]. */
-  beLevelColumns: readonly string[];
+export interface MarkerBlock {
+  start: number;
+  stop: number;
   hasModel: Uint8Array;
-  /** Posterior mean weights, nVox × D. */
+  /** Which of the store's covariates each voxel uses, × nCov. */
+  covUsed: Uint8Array;
+  /** Mean and variance design widths actually used. */
+  nWeights: Int16Array;
+  nVarWeights: Int16Array;
+  /** Posterior mean weights, × D. */
   m: Float64Array;
-  /** Posterior precision, upper triangle row-major, nVox × D(D+1)/2. */
+  /** Posterior precision, upper triangle row-major, × D(D+1)/2. */
   aTriu: Float64Array;
-  /** [w_var0, w_var1, epsilon, log b, log alpha], nVox × 5. */
+  /** [w_var (nUsed + 1), γ0, γ1, log α], padded, × nHyp. */
   hyp: Float64Array;
+  /** Mean B-spline knots per covariate, × nCov × nKnots. */
   meanKnots: Float64Array;
-  /** Age scaler [mean, sd, min, max], nVox × 4. */
+  /** Covariate scalers [mean, sd, min, max], × nCov × 4. */
   inscaler: Float64Array;
-  /** Response scaler [mean, sd, min, max], nVox × 4. */
+  /** Response scaler [mean, sd, min, max], × 4. */
   outscaler: Float64Array;
-  /** Design-matrix one-hot column of each batch-effect level, nVox × nBeLevels. */
+  /** Design column of each batch-effect level within its effect's block, −1 where the voxel never saw it; × nBe. */
   beMap: Int16Array;
-  /** Training range of age [min, max], nVox × 2. */
+  /** Training range of each covariate [min, max] (tissue on the log scale), × nCov × 2. */
   covRanges: Float64Array;
+}
+
+/** One marker's voxel models, streamed in blocks. */
+export interface MarkerModel {
+  marker: string;
+  nVox: number;
+  D: number;
+  nHyp: number;
+  nKnots: number;
+  nCov: number;
+  nBe: number;
+  covariates: readonly string[];
+  /** Batch effects in design order, e.g. ["Sex", "Scanner", "Sequence"]. */
+  batchEffectDims: readonly string[];
+  /** Level names in be_map column order, e.g. ["Scanner=cheadle", …, "Sex=1"]. */
+  beLevelColumns: readonly string[];
+  /** Training rows of each level, summed over modelled voxels (be_counts). */
+  levelTotals: Float64Array;
+  blocks(options?: { signal?: AbortSignal; onProgress?: (fraction: number) => void }): AsyncIterable<MarkerBlock>;
+}
+
+/** The subject as the kernel scores them. */
+export interface Subject {
+  age: number;
+  /** Level per batch effect, e.g. {Sex: "0", Scanner: "cheadle", Sequence: "UKB"}. */
+  levels: Record<string, string>;
+  /** probCSF and probWM per store voxel. */
+  tissue?: Partial<Record<TissueCovariate, ArrayLike<number>>>;
+}
+
+export interface ScoreCounts {
+  scored: number;
+  /** Modelled voxels with a value but a covariate with no finite value. */
+  missingCovariate: number;
+  /** Modelled voxels never trained at the subject's levels. */
+  unknownLevel: number;
+  /** Scored voxels where each covariate was clamped into the training range. */
+  clamped: Record<Covariate, number>;
 }
 
 export interface ZmapResult {
   /** Z-score per store voxel; 0 where not valid. */
   z: Float64Array;
-  /** 1 where the voxel is modelled and the map has a value. */
+  /** 1 where the voxel was scored. */
   valid: Uint8Array;
-  /** Number of valid voxels whose age was outside the training range. */
-  clamped: number;
+  /** covariateBit bits of the covariates clamped at each scored voxel. */
+  outside: Uint8Array;
+  counts: ScoreCounts;
 }
-
-/** Store design: the D = basis + intercept + one-hot batch columns. */
-export function designSize(params: Pick<MarkerParams, "nKnots" | "beLevelColumns">): number;

@@ -1,12 +1,12 @@
 # NormativeModelWeb
 
-This repository develops **Normative DWI** ([`apps/normative-dwi`](apps/normative-dwi/README.md)), a browser-only [Neurodesk webapp](https://github.com/neurodesk/webapps) that scores DTI/NODDI maps against the voxelwise normative models trained in `proc_nm`, and its package and command line ([`packages/normative-dwi`](packages/normative-dwi/README.md)). Both are laid out exactly as they will sit in `neurodesk/webapps`, and this repository adds what they need to build and test against the real upstream code.
+This repository develops **Normative DWI** ([`apps/normative-dwi`](apps/normative-dwi/README.md)), a browser-only [Neurodesk webapp](https://github.com/neurodesk/webapps) that scores DTI/NODDI maps against the voxelwise normative models trained in [nm_pipeline](../nm_pipeline) (nmzarr 0.3, scored as its `--mode apply` does), and its package and command line ([`packages/normative-dwi`](packages/normative-dwi/README.md)). Both are laid out exactly as they will sit in `neurodesk/webapps`, and this repository adds what they need to build and test against the real upstream code.
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `apps/normative-dwi/` | The app (UI, WebGPU adapter, browser cache), with its docs (`docs/`: glossary, ADRs) |
+| `apps/normative-dwi/` | The app (UI, browser cache), with its docs (`docs/`: glossary, ADRs) |
 | `packages/normative-dwi/` | `@neurodesk/normative-dwi`: store reader, float64 kernel, image I/O and the `normative-dwi` command line, with their tests and the Python oracle (`validation/`) |
 | `vendor/webapps/` | `neurodesk/webapps` as a submodule, pinned to a commit; supplies the shared components, build scripts and checks |
 | `upstream/registry.patch` | Everything the app changes upstream outside `apps/normative-dwi` and `packages/normative-dwi`: registry entries, citations, test lists, the command-line exception, e2e test data, changeset |
@@ -31,29 +31,26 @@ node packages/normative-dwi/bin/normative-dwi.js --help
 
 See the [app README](apps/normative-dwi/README.md) for the model store and the UI, and the [package README](packages/normative-dwi/README.md) for the command line, the code, and the tests and their data variables.
 
-## Results (2026-10-18)
+## Results (2026-12-08)
 
-The Node tests (`test/`) are in `packages/normative-dwi`, and the browser specs (`e2e/`) are in `apps/normative-dwi`. The `test/cli.test.js` row is from 2026-10-19.
+The Node tests (`test/`) are in `packages/normative-dwi`, and the browser specs (`e2e/`) are in `apps/normative-dwi`. The oracle is nm_pipeline itself: `n01_blr.predict`, its store reader (`n01_store`) and, for whole brains, its `--mode apply` run.
 
 | Check | What it compares | Tolerance | Result |
 |---|---|---|---|
-| `test/kernel.test.js` | CPU kernel vs PCNtoolkit's own `compute_zscores` on the training-zip models, ages first clamped to the training range (proc_nm's convention; native PCNtoolkit would extrapolate). 12,600 cases: random, shard-edge, swapped-Sex-column and worst-conditioned voxels (cond(A) up to 1.1e8), clamped ages, \|ys\| up to 12 | \|Δz\| < 1e-6 | ≤ 1.5e-13 |
-| `test/kernel.test.js` (committed, runs in CI) | CPU kernel vs PCNtoolkit on models it fitted to simulated data (`test/reference/synthetic-pcn.json`): 8 voxels, 4 with swapped Sex columns, 144 cases incl. clamped ages and \|ys\| up to 10 | \|Δz\| < 1e-6 | pass |
+| `test/kernel.test.js` (committed, runs in CI) | Kernel vs nm_pipeline on models it fitted to simulated data (`test/reference/synthetic-pcn.json`): 12 voxels covering all four covariate subsets and permuted batch columns, 24 cases each, incl. clamped ages and tissue probabilities, probabilities with no finite log and \|ys\| up to 12 | \|Δz\| < 1e-6 | ≤ 1.1e-14 |
+| `test/kernel.test.js` | Kernel vs nm_pipeline on real-store voxels (local fixtures, `validation/make_fixtures.py`): 55 voxels and about 1,175 cases per marker, incl. shard edges and the worst-conditioned precision matrices | \|Δz\| < 1e-6 | pass |
 | `test/kernel.test.js` | Cubic B-spline basis vs scipy, extrapolation included | 1e-12 | pass |
-| `test/model-store.test.js` | Parameters read from the real store reproduce the fixtures | \|Δz\| < 1e-6 | pass |
-| `test/end-to-end.test.js` | Whole brain: NIfTI in → z-map out vs `validation/make_reference_zmap.py` | rel. < 1e-6, same zero pattern | pass |
-| `test/cli.test.js` | The command line on a generated store, every voxel vs the float64 kernel; and on a real subject (all five markers) vs `validation/make_reference_zmap.py` | 0 / rel. < 1e-6 | 0 / 0 |
-| `e2e/gpu-parity.spec.js` | WebGPU vs PCNtoolkit and vs CPU: the committed simulated reference (always), and the local fixtures | 1e-3 | ≤ 7.8e-6 / ≤ 1.3e-5 |
-| `e2e/synthetic.spec.js` | Whole UI on a generated store, CPU and GPU, downloads vs the float64 kernel | 1e-6 / 1e-3 | 0 / ≤ 2.7e-6 |
-| `e2e/app.spec.js` | Whole UI on a real subject, CPU and GPU, downloads vs reference | 1e-6 / 1e-3 | 0 / ≤ 9.0e-5 |
+| `test/model-store.test.js` | Rows streamed from the real store reproduce the fixtures; levels (Scanner=cheadle, Sequence=UKB) as nm_pipeline picks them | \|Δz\| < 1e-6 | pass |
+| `test/end-to-end.test.js` (tier 1) | Whole brain, all five markers: maps in → z-maps out vs nm_pipeline's own `--mode apply` z-maps for the same session (`validation/applyukb_reference.sh`) | rel. < 1e-5, same scored voxels | 0 |
+| `test/cli.test.js` | The command line on a generated store, every voxel vs the kernel; and the tier-1 session through the command line | 0 / rel. < 1e-5 | 0 / 0 |
+| `e2e/synthetic.spec.js` | Whole UI on a generated store: z-maps and out-of-range masks vs the kernel | rel. < 1e-6 / exact | pass |
+| `e2e/app.spec.js` | Whole UI on the tier-1 session, all five markers, vs nm_pipeline | rel. < 1e-5 | 0 (26 s for five markers) |
 
-The GPU tolerance is 1e-3 everywhere; its relative form is |Δz| / max(1, |z|). The measured GPU values come from a software GPU (Chromium's SwiftShader), which is also what CI uses. The CPU is the default compute. To check a real GPU, run the specs with `NEURODESK_HARDWARE_GPU=1` on a machine that has one; `synthetic.spec.js` then asserts a hardware adapter.
-
-The oracle is the PCNtoolkit fork that saved the models (`gdevenyi/PCNToolkit@4219457`). The latest PCNtoolkit release on PyPI (1.3.0) cannot score them: it builds a 10-column design where the saved models have 9 weights (`ValueError: shapes (36,10) and (9,) not aligned`). So there is no cross-check against a released version yet.
+Tier 1 is checked so far on one session (sub-002S6652, age 86: age is clamped at every voxel). The 24 `test_adni` sessions are being added.
 
 ## Data
 
-The model store, the parity fixtures (`packages/normative-dwi/test/fixtures/`, gitignored) and the reference z-maps all derive from UK Biobank or from subjects. None of them is in this repository, and none may be committed. The tests that need them skip without them. The browser tests and CI use a generated store with random parameters instead, and CI checks the kernel against PCNtoolkit's own fits to simulated data (`packages/normative-dwi/test/reference/`).
+The model store, the parity fixtures (`packages/normative-dwi/test/fixtures/`, gitignored) and the tier-1 reference z-maps all derive from UK Biobank or from subjects. None of them is in this repository, and none may be committed. The tests that need them skip without them. The browser tests and CI use a generated store with random parameters instead, and CI checks the kernel against nm_pipeline's own fits to simulated data (`packages/normative-dwi/test/reference/`).
 
 ## Publishing the model store
 

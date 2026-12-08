@@ -1,4 +1,4 @@
-import type { Covariates, Marker } from "./model.js";
+import type { Covariates, Marker, ScoreCounts, TissueCovariate } from "./model.js";
 import type { DirectoryLike } from "./model-store/directory-store.js";
 import type { ModelStore } from "./model-store/index.js";
 
@@ -13,12 +13,17 @@ export interface ScoredFile {
   input: string;
   marker: Marker;
   output: string;
+  /** The out-of-range mask written next to it. */
+  outside: string;
   scored: number;
-  clamped: number;
+  levels: Record<string, string>;
+  counts: ScoreCounts;
 }
 
 /**
- * Score each map against the store and write OUTPUT/<MARKER>_zscore.nii.gz.
+ * Score each map against the store and write OUTPUT/<MARKER>_zscore.nii.gz
+ * and OUTPUT/<MARKER>_outside_range.nii.gz. `tissue` gives the paths of the
+ * probCSF and probWM maps.
  * Every input is checked before any is scored, and the z-maps are written only
  * once every map is scored: a run that fails leaves nothing behind. An existing
  * file is never overwritten.
@@ -27,6 +32,7 @@ export function scoreFiles(options: {
   store: string;
   maps: readonly string[];
   markers?: Record<string, string>;
+  tissue: Record<TissueCovariate, string>;
   covariates: Covariates;
   output: string;
   onStatus?: (message: string) => void;

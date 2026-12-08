@@ -1,8 +1,8 @@
 import type { AsyncReadable } from "zarrita";
-import type { Grid, Marker, MarkerParams } from "../model.js";
+import type { Grid, Marker, MarkerModel } from "../model.js";
 import type { DirectoryLike } from "./directory-store.js";
 
-export const FORMAT_VERSION: "0.1";
+export const FORMAT_VERSION: "0.3";
 
 export type StoreSource =
   /** Served with HTTP Range requests; `fetch` defaults to the global fetch. */
@@ -16,8 +16,8 @@ export interface ModelStore {
   family: string;
   markers: readonly Marker[];
   grid: Grid;
-  /** Read every voxel model of one marker; onProgress gets a 0–1 fraction. */
-  loadMarker(marker: Marker, options?: { onProgress?: (fraction: number) => void; signal?: AbortSignal }): Promise<MarkerParams>;
+  /** One marker's design and level totals; its voxel models are read block by block through blocks(). */
+  loadMarker(marker: Marker, options?: { signal?: AbortSignal }): Promise<MarkerModel>;
 }
 
 export function openModelStore(source: StoreSource): Promise<ModelStore>;

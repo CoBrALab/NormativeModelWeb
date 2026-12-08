@@ -1,7 +1,7 @@
 // Normative DWI: maps in, z-maps out. The interface comes from the shared
 // workspace vocabulary; the science is in @neurodesk/normative-dwi
-// (packages/normative-dwi, shared with the command line) and the WebGPU adapter
-// in predictor/ (see docs/GLOSSARY.md and docs/adr/).
+// (packages/normative-dwi, shared with the command line; see docs/GLOSSARY.md
+// and docs/adr/).
 import "@neurodesk/webapp-components/styles/imaging-workspace.css";
 import { mountImagingWorkspace } from "@neurodesk/webapp-components/core/mount-imaging-workspace";
 import {
@@ -18,17 +18,22 @@ import { downloadFile } from "@neurodesk/webapp-components/file-io/download";
 import { registerAppAutomation } from "@neurodesk/webapp-components/automation";
 import {
   MARKERS,
+  TISSUE_COVARIATES,
   displayNifti,
   fieldOfViewOverlap,
   filesDirectory,
   gridMapping,
   guessMarker,
+  guessTissue,
   isMarker,
+  levelsText,
+  outsideFileName,
   loadSubjectMap,
   openModelStore,
   parseCovariates,
   readBackground,
   scoreMap,
+  tissueOnGrid,
   voxelAtMm,
   zmapFileName,
   type BackgroundImage,
@@ -37,10 +42,10 @@ import {
   type ModelStore,
   type StoreSource,
   type SubjectMap,
+  type TissueCovariate,
 } from "@neurodesk/normative-dwi";
 import { APP, DEFAULT_STORE_URL, Z_DISPLAY_LIMIT, Z_LIMIT_RANGE, parseZLimit } from "./config.ts";
 import { cachingFetch, clearModelCache, pruneOldCaches } from "./model-store/persistent-cache.ts";
-import { createPredictor, type Predictor, type PredictorKind } from "./predictor/index.ts";
 import { createZViewer } from "./viewer.ts";
 import examples from "../examples.json";
 
@@ -93,12 +98,24 @@ const info = createInfoDialog();
 $("aboutBtn").onclick = () => info.open(`About ${APP.title}`, $("aboutContent"));
 $("privacyBtn").onclick = () => info.open("Privacy", $("privacyContent"));
 
+/** What a loaded map is used as: a marker to score, a tissue covariate, or nothing. */
+type Role = Marker | TissueCovariate;
+const isTissue = (role: Role | null): role is TissueCovariate => (TISSUE_COVARIATES as readonly string[]).includes(role ?? "");
+const TISSUE_LABELS: Record<TissueCovariate, string> = { probCSF: "CSF probability (covariate)", probWM: "WM probability (covariate)" };
+
 interface InputMap {
   file: File;
   map: SubjectMap;
-  marker: Marker | null;
-  /** Why the map cannot be scored against the open store, if it cannot. */
+  role: Role | null;
+  /** Why the map cannot be used with the open store, if it cannot. */
   problem?: string;
+}
+/** An out-of-range mask: download only. */
+interface MaskOutput {
+  [key: string]: unknown;
+  description: string;
+  file: File;
+  viewable: false;
 }
 interface ZmapOutput {
   [key: string]: unknown;
@@ -116,6 +133,7 @@ interface ZmapOutput {
 
 let inputs: InputMap[] = [];
 let outputs: Record<string, ZmapOutput> = {};
+let masks: Record<string, MaskOutput> = {};
 let store: ModelStore | null = null;
 /** A store served over HTTP, read through the persistent cache. */
 const urlSource = (url: string): StoreSource => ({ kind: "url", url, fetch: cachingFetch() });
@@ -162,25 +180,42 @@ function status(message: string, error = false) {
 }
 
 const uiCovariates = () => parseCovariates(($("age") as HTMLInputElement).value, ($("sex") as HTMLSelectElement).value);
+const markerInputs = () => inputs.filter((i): i is InputMap & { role: Marker } => isMarker(i.role ?? ""));
+const tissueInput = (name: TissueCovariate) => inputs.find((i) => i.role === name);
 
 function refreshActions() {
-  const ready = !running && storeSource && uiCovariates() && inputs.some((i) => i.marker);
+  const ready = !running && storeSource && uiCovariates() && markerInputs().length > 0 && TISSUE_COVARIATES.every(tissueInput);
   ($("runButton") as HTMLButtonElement).disabled = !ready;
 }
 
 /** While scoring, nothing that feeds the run may change. */
 function setBusy(busy: boolean) {
-  for (const id of ["imageInput", "backgroundInput", "clearBackgroundButton", "storeFolder", "storeUrl", "age", "sex", "compute", "clearCacheButton"]) ($(id) as HTMLInputElement).disabled = busy;
+  for (const id of ["imageInput", "backgroundInput", "clearBackgroundButton", "storeFolder", "storeUrl", "age", "sex", "clearCacheButton"]) ($(id) as HTMLInputElement).disabled = busy;
   for (const select of $("mapList").querySelectorAll("select")) select.disabled = busy;
   exampleControl.setDisabled(busy);
   refreshActions();
 }
 
-const results = createResultList<ZmapOutput>({
+const results = createResultList<ZmapOutput | MaskOutput>({
   element: $("resultList"),
   onView: (stage) => void showOutput(stage),
   onDownload: (_stage, result) => result && downloadFile(result.file),
 });
+
+/** The z-maps, each followed by its out-of-range mask. */
+function renderResults(order: string[] = Object.keys(outputs)) {
+  const rows: Record<string, ZmapOutput | MaskOutput> = {};
+  const stages: string[] = [];
+  for (const marker of order) {
+    rows[marker] = outputs[marker];
+    stages.push(marker);
+    if (masks[marker]) {
+      rows[`${marker}-outside`] = masks[marker];
+      stages.push(`${marker}-outside`);
+    }
+  }
+  results.render(rows, stages);
+}
 
 async function showOutput(marker: string) {
   const output = outputs[marker];
@@ -282,14 +317,14 @@ function renderMapList() {
       label.textContent = input.file.name;
       const select = document.createElement("select");
       select.id = `marker-${index}`;
-      select.append(new Option("Not used", ""), ...MARKERS.map((m) => new Option(m, m)));
-      select.value = input.marker ?? "";
+      select.append(new Option("Not used", ""), ...MARKERS.map((m) => new Option(m, m)), ...TISSUE_COVARIATES.map((t) => new Option(TISSUE_LABELS[t], t)));
+      select.value = input.role ?? "";
       select.disabled = Boolean(running);
       select.onchange = () => {
-        const marker = isMarker(select.value) ? select.value : null;
-        // One map per marker: choosing a marker takes it from any other map.
-        for (const other of inputs) if (other !== input && marker && other.marker === marker) other.marker = null;
-        input.marker = marker;
+        const role = isMarker(select.value) || isTissue(select.value as Role) ? (select.value as Role) : null;
+        // One map per role: choosing a role takes it from any other map.
+        for (const other of inputs) if (other !== input && role && other.role === role) other.role = null;
+        input.role = role;
         renderMapList();
         refreshActions();
       };
@@ -315,6 +350,7 @@ function reportFiles() {
 
 function resetOutputs() {
   outputs = {};
+  masks = {};
   shownMarker = null;
   results.render({});
 }
@@ -322,7 +358,7 @@ function resetOutputs() {
 /** Bumped by clearMaps: a load that started before a clear must not add to the new list. */
 let loadGeneration = 0;
 
-/** Read maps and add them to the list; a newer map of a marker replaces the older one. Returns the maps read. */
+/** Read maps and add them to the list; a newer map of a marker or tissue replaces the older one. Returns the maps read. */
 async function loadMaps(files: File[], signal?: AbortSignal): Promise<InputMap[]> {
   if (running) throw new Error("Wait for the current run to finish, or cancel it.");
   const generation = loadGeneration;
@@ -332,33 +368,37 @@ async function loadMaps(files: File[], signal?: AbortSignal): Promise<InputMap[]
     if (generation !== loadGeneration) return [];
     try {
       const map = await loadSubjectMap(file.name, await file.arrayBuffer());
-      loaded.push({ file, map, marker: guessMarker(file.name), problem: store ? gridProblem(map, store) : undefined });
+      loaded.push({ file, map, role: guessMarker(file.name) ?? guessTissue(file.name), problem: store ? gridProblem(map, store) : undefined });
     } catch (error) {
       status((error as Error).message, true);
     }
   }
   signal?.throwIfAborted();
   if (generation !== loadGeneration || running) return [];
-  // One map per marker: within this batch the last file wins, and it replaces an earlier map.
-  const seen = new Set<Marker>();
+  // One map per role: within this batch the last file wins, and it replaces an earlier map.
+  const seen = new Set<Role>();
   const duplicates: string[] = [];
   for (const input of [...loaded].reverse()) {
-    if (!input.marker) continue;
-    if (seen.has(input.marker)) {
+    if (!input.role) continue;
+    if (seen.has(input.role)) {
       duplicates.push(input.file.name);
-      input.marker = null;
-    } else seen.add(input.marker);
+      input.role = null;
+    } else seen.add(input.role);
   }
-  const replaced = inputs.filter((i) => i.marker && seen.has(i.marker));
+  const replaced = inputs.filter((i) => i.role && seen.has(i.role));
   inputs = [...inputs.filter((i) => !replaced.includes(i)), ...loaded];
   resetOutputs();
   renderMapList();
   // The page drop records what an input holds; tell it after every change
   // (drop-zone adds never fire `change`, and failed files are not in the list).
   reportFiles();
-  const unnamed = loaded.filter((i) => !i.marker).length;
-  if (duplicates.length) status(`Same marker twice; set to "Not used": ${duplicates.join(", ")}`, true);
-  else if (loaded.length) status(unnamed ? `${loaded.length} map(s) loaded · choose the marker for ${unnamed}` : `${loaded.length} map(s) loaded`);
+  const unnamed = loaded.filter((i) => !i.role).length;
+  const missing = TISSUE_COVARIATES.filter((t) => !tissueInput(t)).map((t) => TISSUE_LABELS[t].replace(" (covariate)", ""));
+  if (duplicates.length) status(`Same marker or tissue twice; set to "Not used": ${duplicates.join(", ")}`, true);
+  else if (loaded.length) {
+    const todo = [unnamed ? `choose what ${unnamed} map(s) are` : "", missing.length ? `add the ${missing.join(" and ")} map${missing.length > 1 ? "s" : ""}` : ""].filter(Boolean);
+    status(`${loaded.length} map(s) loaded${todo.length ? ` · ${todo.join("; ")}` : ""}`);
+  }
   refreshActions();
   return loaded;
 }
@@ -407,92 +447,110 @@ function setStoreSource(source: StoreSource | null) {
   refreshActions();
 }
 
-let predictor: { prefer: PredictorKind; instance: Predictor } | null = null;
-async function ensurePredictor(prefer: PredictorKind): Promise<Predictor> {
-  if (predictor?.prefer === prefer) return predictor.instance;
-  predictor?.instance.dispose();
-  const { predictor: instance, reason } = await createPredictor(prefer, (why) => status(`GPU failed (${why}); continuing on the CPU`, true));
-  if (reason) log.log(`WebGPU unavailable (${reason}); using the CPU`, "warning");
-  predictor = { prefer, instance };
-  return instance;
-}
-
 interface RunResult {
   artifacts: { role: string; file: File }[];
   provenance: Record<string, unknown>;
 }
 
-async function run(cov: Covariates, prefer: PredictorKind, signal: AbortSignal): Promise<RunResult> {
+async function run(cov: Covariates, signal: AbortSignal): Promise<RunResult> {
   const modelStore = await ensureStore();
   signal.throwIfAborted();
-  const chosen = inputs.filter((i): i is InputMap & { marker: Marker } => i.marker !== null);
+  const chosen = markerInputs();
   if (!chosen.length) throw new Error("Load at least one map and choose its marker");
-  const usable = chosen.filter((i) => !i.problem && modelStore.markers.includes(i.marker));
+  // The tissue maps are every voxel model's covariates: without them nothing is scored.
+  const tissueMaps: Partial<Record<TissueCovariate, SubjectMap>> = {};
+  for (const name of TISSUE_COVARIATES) {
+    const input = tissueInput(name);
+    if (!input) throw new Error(`Load the ${TISSUE_LABELS[name].replace(" (covariate)", "")} map (${name}): the models use it as a covariate`);
+    if (input.problem) throw new Error(`${input.file.name}: ${input.problem}`);
+    tissueMaps[name] = input.map;
+  }
+  const tissue = tissueOnGrid(modelStore.grid, tissueMaps);
+  const usable = chosen.filter((i) => !i.problem && modelStore.markers.includes(i.role));
   const skipped = chosen.filter((i) => !usable.includes(i));
-  for (const input of skipped) log.log(input.problem ?? `${input.file.name}: the store has no ${input.marker} models`, "warning");
+  for (const input of skipped) log.log(input.problem ?? `${input.file.name}: the store has no ${input.role} models`, "warning");
   if (!usable.length) throw new Error(skipped[0]?.problem ?? "No map can be scored against this store");
 
-  const compute = await ensurePredictor(prefer);
   resetOutputs();
   const produced: Record<string, ZmapOutput> = {};
+  const producedMasks: Record<string, MaskOutput> = {};
   const notices: string[] = [];
-  const kinds = new Set<PredictorKind>();
+  const levels: Record<string, Record<string, string>> = {};
+  const clamped: Record<string, Record<string, number>> = {};
   const started = performance.now();
   for (const [k, input] of usable.entries()) {
+    const marker = input.role;
     const share = (f: number) => (k + f) / usable.length;
-    const { z, valid, mapping, scored, notice, kind, nifti } = await scoreMap({
+    const result = await scoreMap({
       store: modelStore,
       map: input.map,
-      marker: input.marker,
+      marker,
       covariates: cov,
-      predictor: compute,
+      tissue,
       signal,
       onStatus: (message) => status(message),
-      onLoadProgress: (f) => progress.setProgress(share(0.9 * f)),
+      onLoadProgress: (f) => progress.setProgress(share(f)),
     });
-    kinds.add(kind);
-    if (notice) notices.push(notice);
-    const name = zmapFileName(input.marker);
+    const { z, valid, mapping, scored, nifti } = result;
+    levels[marker] = result.levels;
+    clamped[marker] = result.counts.clamped;
+    for (const notice of result.notices) {
+      notices.push(`${marker}: ${notice}`);
+      log.log(`${marker}: ${notice}`, "warning");
+    }
+    const name = zmapFileName(marker);
     const { nx, ny, nz } = input.map.header;
     const values = new Float32Array(nx * ny * nz).fill(Number.NaN);
     for (let v = 0; v < mapping.length; v++) if (valid[v]) values[mapping[v]] = z[v];
-    produced[input.marker] = {
-      description: `${input.marker} z-map · ${scored.toLocaleString()} voxels`,
+    produced[marker] = {
+      description: `${marker} z-map · ${scored.toLocaleString()} voxels`,
       file: new File([nifti as Uint8Array<ArrayBuffer>], name, { type: "application/gzip" }),
       views: displayCopies(z, valid, mapping, input.map, name),
       header: input.map.header,
       values,
       locate: voxelAtMm(input.map.header),
     };
-    log.log(`${input.marker}: ${scored} voxels scored on ${kind.toUpperCase()}`, "info");
+    producedMasks[marker] = {
+      description: `${marker} covariates out of range`,
+      file: new File([result.outsideNifti as Uint8Array<ArrayBuffer>], outsideFileName(marker), { type: "application/gzip" }),
+      viewable: false,
+    };
+    log.log(`${marker}: ${scored} voxels scored at ${levelsText(result.levels)}`, "info");
     progress.setProgress(share(1));
   }
   outputs = produced;
-  results.render(outputs, usable.map((i) => i.marker));
+  masks = producedMasks;
+  const order = usable.map((i) => i.role);
+  renderResults(order);
   ($("outputSection") as HTMLDetailsElement).open = true;
-  await showOutput(usable[0].marker);
+  await showOutput(order[0]);
   const seconds = ((performance.now() - started) / 1000).toFixed(1);
-  const engines = [...kinds].map((kind) => kind.toUpperCase()).join("+");
   progress.end(`${usable.length} z-map(s) ready in ${seconds} s`);
-  const skippedNote = skipped.length ? ` · skipped ${skipped.map((i) => i.marker).join(", ")} (see log)` : "";
-  status(`${notices[0] ?? `${usable.length} z-map(s) ready · ${engines} · ${seconds} s`}${skippedNote}`, skipped.length > 0);
+  const skippedNote = skipped.length ? ` · skipped ${skipped.map((i) => i.role).join(", ")} (see log)` : "";
+  const clampNote = notices.length ? " · some covariates were outside the training range and clamped (see log and the out-of-range masks)" : "";
+  status(`${usable.length} z-map(s) ready · ${seconds} s${clampNote}${skippedNote}`, skipped.length > 0);
   return {
-    artifacts: Object.values(outputs).map((o) => ({ role: "zmap", file: o.file })),
+    artifacts: [
+      ...Object.values(outputs).map((o) => ({ role: "zmap", file: o.file })),
+      ...Object.values(masks).map((o) => ({ role: "outside", file: o.file })),
+    ],
     provenance: {
-      method: "pcntoolkit-blr-zscore",
+      method: "nm_pipeline-blr-apply",
       store: modelStore.label,
       family: modelStore.family,
-      compute: [...kinds],
       covariates: cov,
-      markers: usable.map((i) => i.marker),
-      skipped: skipped.map((i) => ({ file: i.file.name, marker: i.marker, reason: i.problem ?? "no models in store" })),
-      ageClamped: notices.length > 0,
+      tissue: Object.fromEntries(TISSUE_COVARIATES.map((t) => [t, tissueInput(t)?.file.name])),
+      markers: order,
+      // Site effects are not removed: scored at the store's own most common scanner and sequence.
+      levels,
+      clamped,
+      skipped: skipped.map((i) => ({ file: i.file.name, marker: i.role, reason: i.problem ?? "no models in store" })),
     },
   };
 }
 
 /** One run at a time, from the UI or automation; the footer × cancels it. */
-async function guardedRun(cov: Covariates, prefer: PredictorKind, signal?: AbortSignal): Promise<RunResult> {
+async function guardedRun(cov: Covariates, signal?: AbortSignal): Promise<RunResult> {
   if (running) throw new Error("A run is already in progress.");
   const controller = new AbortController();
   const abort = () => controller.abort();
@@ -501,7 +559,7 @@ async function guardedRun(cov: Covariates, prefer: PredictorKind, signal?: Abort
   setBusy(true);
   progress.begin("Computing z-maps…", { cancellable: true });
   try {
-    return await run(cov, prefer, controller.signal);
+    return await run(cov, controller.signal);
   } catch (error) {
     const aborted = (error as Error).name === "AbortError";
     progress.end(aborted ? "Cancelled" : "Failed", { success: false });
@@ -517,7 +575,7 @@ async function guardedRun(cov: Covariates, prefer: PredictorKind, signal?: Abort
 
 $("runButton").addEventListener("click", () => {
   const cov = uiCovariates();
-  if (cov) void guardedRun(cov, ($("compute") as HTMLSelectElement).value as PredictorKind).catch(() => {});
+  if (cov) void guardedRun(cov).catch(() => {});
 });
 $("cancelButton").onclick = () => {
   exampleControl.cancel();
@@ -597,7 +655,7 @@ const exampleControl = createExampleSelector({
     assertCurrent();
     clearMaps();
     const loaded = await loadMaps(files, signal);
-    if (!loaded.some((i) => i.marker)) throw new Error("The example has no usable maps");
+    if (!loaded.some((i) => isMarker(i.role ?? ""))) throw new Error("The example has no usable maps");
   },
 });
 $("exampleControl").append(exampleControl);
@@ -618,10 +676,9 @@ registerAppAutomation({
       }
       clearMaps();
       await loadMaps(given.maps as File[], signal);
-      const unnamed = inputs.filter((i) => !i.marker).map((i) => i.file.name);
-      if (unnamed.length) throw new Error(`Cannot tell the marker of ${unnamed.join(", ")} from its name`);
-      const compute = parameters.compute === "gpu" ? "gpu" : "cpu";
-      return guardedRun(cov, compute, signal);
+      const unnamed = inputs.filter((i) => !i.role).map((i) => i.file.name);
+      if (unnamed.length) throw new Error(`Cannot tell the marker or tissue of ${unnamed.join(", ")} from its name`);
+      return guardedRun(cov, signal);
     },
   },
 });
@@ -629,7 +686,6 @@ registerAppAutomation({
 window.addEventListener("pagehide", () => {
   exampleControl.destroy();
   running?.abort();
-  predictor?.instance.dispose();
 });
 
 void pruneOldCaches();

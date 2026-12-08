@@ -1,191 +1,192 @@
-"""Parity fixtures for the browser predictor, with PCNtoolkit as the oracle.
+"""Parity fixtures for the browser kernel, from a real nmzarr 0.3 store.
 
 For a sample of voxels per marker this writes, to
 test/fixtures/predict-<MARKER>.json (in this package):
 
-  - the voxel's parameters exactly as the browser reads them from the nmzarr
-    store (the predict arrays only), and
-  - cases {age, sex, y} with the z-score PCNtoolkit itself computes from the
-    ORIGINAL model in the training zip (NormativeModel.load + compute_zscores).
+  - the voxel's store row, exactly as the browser reads it, and
+  - cases (raw age, tissue probabilities, levels, y) with the z-score
+    nm_pipeline computes for them: n01_store rebuilds the voxel's
+    NormativeModel from its row (docs + model_from_docs, the reader
+    --mode apply uses) and n01_blr.predict scores the rows after n01's
+    log and clamp.
 
-So the fixtures check the whole chain -- store layout, be_map, scalers,
-B-spline, warp -- not a reimplementation of it. Ages outside the voxel's
-covariate range are clamped before PCNtoolkit sees them, as proc_nm does
-(scripts/normative/n01_transfer_models.py, clamp_to_ranges); the fixture keeps
-the raw age so the browser must clamp too. So the cases check proc_nm's
-convention on top of PCNtoolkit; native PCNtoolkit would extrapolate the
-B-spline instead (that branch is tested against scipy in test/kernel.test.js).
+So the fixtures check the whole chain on real models -- store layout,
+cov_used, padding, be_map, scalers, the splines, the warp -- against code
+the browser kernel shares nothing with.
 
-The voxels sampled are random, plus every shard's first and last modelled
-voxel, voxels with a swapped Sex column, and the worst-conditioned precision
-matrices; the cases include large |ys| (deep in the warp's tails).
+The voxels: random ones of each covariate set, every shard's first and last
+modelled voxel, voxels missing a batch level, and the worst-conditioned
+precision matrices. The cases include ages and probabilities outside the
+voxel's range, probabilities with no finite log, every scanner level the
+voxel knows, and |ys| deep in the warp's tails.
 
-DATA: only y is synthetic. The per-voxel parameters (m, A_triu, hyp, scalers,
-ranges) are copied from the store and derive from UK Biobank, which is not
-cleared for redistribution. The output directory is gitignored: never commit it.
+DATA: only the cases are synthetic. The parameters derive from UK Biobank,
+which is not cleared for redistribution. The output directory is gitignored:
+never commit it.
 
-Usage (reference env: /scratch/parent41/voxel_nm/.venv_pcnGabe); the
-fixtures used for the documented results were made with:
-  python -I packages/normative-dwi/validation/make_fixtures.py \
-    --store /scratch/parent41/proc_nm/opt_inference/stores/ukb_blr_agesex.zarr \
-    --zips /scratch/parent41/voxel_nm/Analyses/norm_models_BLR_agesex/results/models_zip
+Usage, with nm_pipeline's env/.venv_nm:
+  python -I packages/normative-dwi/validation/make_fixtures.py \\
+    --store /scratch/parent41/voxel_nm/Analyses/norm_models_BLR_synthseg/results/models_v03.zarr
 """
 
 import argparse
 import json
-import os
-import shutil
-import tempfile
-import zipfile
+import sys
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 import zarr
 
-PREDICT_ARRAYS = ["has_model", "m", "A_triu", "hyp", "mean_knots", "inscaler",
-                  "outscaler", "be_map", "cov_ranges"]
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))  # python -I leaves the script's folder off sys.path
+import nm03  # noqa: E402
+
 SEXES = ["0", "1"]
 
 
-def worst_conditioned(group, modelled, k):
-    """The k modelled voxels whose posterior precision is most ill-conditioned."""
-    D = group["m"].shape[1]
+def condition_numbers(group, voxels):
+    D = group.attrs["dims"]["D"]
     r, c = np.triu_indices(D)
-    cond = np.empty(len(modelled))
-    step = 20000
-    for start in range(0, len(modelled), step):
-        idx = modelled[start:start + step]
-        A = np.zeros((len(idx), D, D))
-        A[:, r, c] = group["A_triu"].oindex[idx]
-        A[:, c, r] = A[:, r, c]
-        cond[start:start + len(idx)] = np.linalg.cond(A)
-    order = np.argsort(cond)[::-1][:k]
-    return modelled[order], cond[order]
+    n_w = group["n_weights"].oindex[voxels]
+    tri = group["A_triu"].oindex[voxels]
+    out = np.empty(len(voxels))
+    for k in range(len(voxels)):
+        A = np.zeros((D, D))
+        A[r, c] = tri[k]
+        A[c, r] = tri[k]
+        d = int(n_w[k])
+        out[k] = np.linalg.cond(A[:d, :d])
+    return out
 
 
 def pick_voxels(group, n, rng):
-    """Random modelled voxels plus the cases most likely to break a reader."""
     has = group["has_model"][:]
+    cov_used = group["cov_used"][:]
     be_map = group["be_map"][:]
     modelled = np.flatnonzero(has)
-    worst, cond = worst_conditioned(group, modelled, max(1, n // 4))
-    print(f"worst cond(A): {cond[0]:.2e} (k={len(worst)})", flush=True)
-    flipped = modelled[be_map[modelled, 0] != 0]
+    picks = []
+    for combo in {tuple(row) for row in cov_used[modelled]}:
+        rows = modelled[(cov_used[modelled] == combo).all(axis=1)]
+        picks.append(rng.choice(rows, size=min(len(rows), n // 4), replace=False))
+    missing_level = modelled[(be_map[modelled] < 0).any(axis=1)]
+    if len(missing_level):
+        picks.append(rng.choice(missing_level, size=min(len(missing_level), n // 8), replace=False))
     shard = group["has_model"].shards[0]
-    per_shard = [modelled[(modelled >= s) & (modelled < s + shard)][[0, -1]]
-                 for s in range(0, has.shape[0], shard)
-                 if ((modelled >= s) & (modelled < s + shard)).any()]
-    picks = np.concatenate([
-        rng.choice(modelled, size=n, replace=False),
-        rng.choice(flipped, size=min(len(flipped), n // 4), replace=False),
-        np.concatenate(per_shard),
-        worst,
-    ])
-    unmodelled = np.flatnonzero(~has)
-    return np.unique(picks), unmodelled[:3]
+    for s in range(0, has.shape[0], shard):
+        inside = modelled[(modelled >= s) & (modelled < s + shard)]
+        if len(inside):
+            picks.append(inside[[0, -1]])
+    sample = rng.choice(modelled, size=min(len(modelled), 20 * n), replace=False)
+    cond = condition_numbers(group, sample)
+    worst = sample[np.argsort(cond)[::-1][: max(1, n // 8)]]
+    print(f"worst cond(A) in a sample of {len(sample)}: {cond.max():.2e}", flush=True)
+    picks.append(worst)
+    return np.unique(np.concatenate(picks)), np.flatnonzero(~has)[:3]
 
 
-def extract_model(zips, marker, voxel, training_chunk, workdir):
-    """Unpack model_<voxel>/ from its training zip; return the model dir."""
-    chunk = voxel // training_chunk
-    with zipfile.ZipFile(zips / f"Models_n{marker}_c{chunk}.zip") as zf:
-        prefix = f"model_{voxel}/"
-        members = [n for n in zf.namelist() if n.startswith(prefix)]
-        if not members:
-            raise KeyError(f"{marker} voxel {voxel} not in chunk {chunk}")
-        zf.extractall(workdir, members)
-    return os.path.join(workdir, f"model_{voxel}")
+def cases_for(rows, i, fam, rng):
+    covs = fam.covariates
+    used = [c for c, u in zip(covs, rows["cov_used"][i]) if u]
+    ranges = {c: rows["cov_ranges"][i, j] for j, c in enumerate(covs)}
+    out_m, out_s = rows["outscaler"][i, 0], rows["outscaler"][i, 1]
+    scanners = [level for col, level in fam.level_cols["Scanner"] if rows["be_map"][i, col] >= 0]
 
+    def prob(c, where):
+        lo, hi = ranges[c] if c in used else (np.log(0.05), np.log(0.6))
+        return float(np.exp(lo + where * (hi - lo)) - nm03.LOG_OFFSET)
 
-def oracle_z(model_dir, rows):
-    """PCNtoolkit z for rows [(age, sex, y)] at one voxel."""
-    from pcntoolkit import NormativeModel, NormData
-
-    model = NormativeModel.load(model_dir)
-    model.saveresults = False
-    model.saveplots = False
-    frame = pd.DataFrame(rows, columns=["Age", "Sex", "micro"])
-    data = NormData.from_dataframe("fixture", frame, covariates=["Age"],
-                                   batch_effects=["Sex"], response_vars=["micro"])
-    model.compute_zscores(data)
-    return data["Z"].sel(response_vars="micro").values.astype(np.float64)
-
-
-def cases_for(params, rng):
-    lo, hi = params["cov_ranges"][0]
-    ages = [lo - 15.0, lo, (2 * lo + hi) / 3, (lo + hi) / 2, (lo + 2 * hi) / 3, hi, hi + 9.0,
-            float(rng.uniform(lo, hi))]
-    out_m, out_s = params["outscaler"][0], params["outscaler"][1]
+    lo_age, hi_age = ranges["Age"]
     cases = []
-    for age in ages:
+    for age in (lo_age - 15.0, lo_age, (2 * lo_age + hi_age) / 3, (lo_age + 2 * hi_age) / 3, hi_age, hi_age + 9.0):
         for sex in SEXES:
-            for _ in range(2):
-                y = out_m + out_s * rng.normal(0.0, 1.5)
-                if y == 0.0:
-                    y = out_m
-                cases.append({"age": age, "sex": sex, "y": float(y)})
-    # Deep in the warp's tails: |ys| of 8 and 12 at a mid-range age.
+            cases.append({"age": float(age), "probCSF": prob("probCSF", rng.uniform()), "probWM": prob("probWM", rng.uniform()),
+                          "sex": sex, "scanner": scanners[len(cases) % len(scanners)]})
+    for csf, wm in ((-0.3, 0.5), (1.4, 0.5), (0.5, -0.3), (0.5, 1.4)):
+        cases.append({"age": float(lo_age + 0.4 * (hi_age - lo_age)), "probCSF": prob("probCSF", csf),
+                      "probWM": prob("probWM", wm), "sex": "1", "scanner": scanners[0]})
+    cases.append({"age": 60.0, "probCSF": 0.0, "probWM": 0.0, "sex": "0", "scanner": scanners[-1]})
+    cases.append({"age": 60.0, "probCSF": -0.5, "probWM": prob("probWM", 0.5), "sex": "0", "scanner": scanners[0]})
+    for case in cases:
+        y = out_m + out_s * rng.normal(0.0, 1.5)
+        case["y"] = float(y if y != 0.0 else out_m)
     for ys in (-12.0, -8.0, 8.0, 12.0):
-        cases.append({"age": ages[3], "sex": SEXES[int(ys > 0)], "y": float(out_m + out_s * ys)})
+        cases.append({"age": float(0.5 * (lo_age + hi_age)), "probCSF": prob("probCSF", 0.5), "probWM": prob("probWM", 0.5),
+                      "sex": SEXES[int(ys > 0)], "scanner": scanners[0], "y": float(out_m + out_s * ys)})
+    for case in cases:
+        case["sequence"] = "UKB"
     return cases
+
+
+def score(model, cases):
+    """n01's apply arithmetic on each case: log, NaN check, clamp, predict."""
+    import n01_store  # noqa: F401  (n01_blr needs its path set up)
+
+    covs = list(model.covariates)
+    rows, keep = [], []
+    for k, case in enumerate(cases):
+        values = nm03.covariate_values(case["age"], case["probCSF"], case["probWM"], covs)
+        if any(np.isnan(values)):
+            case["z"], case["clamped"] = None, []
+            continue
+        values, clamped = nm03.clamp(values, model.covariate_ranges, covs)
+        case["clamped"] = clamped
+        rows.append((*values, case["y"], case["sex"], case["scanner"], case["sequence"]))
+        keep.append(k)
+    z = nm03.oracle_z(model, rows, list(model.batch_effect_dims))
+    for k, zk in zip(keep, z, strict=True):
+        cases[k]["z"] = float(zk)
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--store", type=Path, required=True)
-    ap.add_argument("--zips", type=Path, required=True)
-    ap.add_argument("--out", type=Path,
-                    default=Path(__file__).resolve().parent.parent / "test/fixtures")
+    ap.add_argument("--nm-pipeline", default=None)
+    ap.add_argument("--out", type=Path, default=HERE.parent / "test/fixtures")
     ap.add_argument("--per-marker", type=int, default=40)
-    ap.add_argument("--seed", type=int, default=20261018)
-    ap.add_argument("--markers", nargs="*", help="default: every marker in the store")
+    ap.add_argument("--seed", type=int, default=20261208)
+    ap.add_argument("--markers", nargs="*", default=["FA", "MD", "ICVF", "ISOVF", "OD"])
     args = ap.parse_args()
+    nm03.use_nm_pipeline(args.nm_pipeline)
+    import n01_store
 
     root = zarr.open_group(str(args.store), mode="r")
     attrs = dict(root.attrs)
     args.out.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(args.seed)
-    workdir = tempfile.mkdtemp(prefix="nm-fixtures-")
-    try:
-        for marker in args.markers or attrs["markers"]:
-            group = root[marker]
-            voxels, unmodelled = pick_voxels(group, args.per_marker, rng)
-            arrays = {name: group[name].oindex[voxels] for name in PREDICT_ARRAYS}
-            records = []
-            for k, voxel in enumerate(voxels):
-                params = {name: arrays[name][k].tolist() for name in PREDICT_ARRAYS}
-                cases = cases_for({"cov_ranges": params["cov_ranges"],
-                                   "outscaler": params["outscaler"]}, rng)
-                lo, hi = params["cov_ranges"][0]
-                rows = [(min(max(c["age"], lo), hi), c["sex"], c["y"]) for c in cases]
-                model_dir = extract_model(args.zips, marker, int(voxel),
-                                          attrs["training_chunk"], workdir)
-                z = oracle_z(model_dir, rows)
-                shutil.rmtree(model_dir)
-                for case, zk in zip(cases, z, strict=True):
-                    case["z"] = float(zk)
-                    case["clamped"] = not (lo <= case["age"] <= hi)
-                records.append({"voxel": int(voxel), "params": params, "cases": cases})
-                print(f"{marker} voxel {voxel}: {len(cases)} cases", flush=True)
-            doc = {
-                "source": {
-                    "store_family": attrs["family"],
-                    "nmzarr_format_version": attrs["nmzarr_format_version"],
-                    "mask_sha256": attrs["mask_sha256"],
-                    "oracle": "pcntoolkit NormativeModel.compute_zscores on the training zip model",
-                    "seed": args.seed,
-                },
-                "marker": marker,
-                "be_level_columns": list(group.attrs["be_level_columns"]),
-                "unmodelled_voxels": unmodelled.tolist(),
-                "voxels": records,
-            }
-            path = args.out / f"predict-{marker}.json"
-            path.write_text(json.dumps(doc, separators=(",", ":")) + "\n")
-            print(f"wrote {path} ({len(records)} voxels)")
-    finally:
-        shutil.rmtree(workdir, ignore_errors=True)
+    for marker in args.markers:
+        group = root[marker]
+        gattrs = dict(group.attrs)
+        fam = n01_store.Family(gattrs)
+        voxels, unmodelled = pick_voxels(group, args.per_marker, rng)
+        rows = {name: group[name].oindex[voxels] for name in
+                [*nm03.PREDICT_ARRAYS, "gamma", "mean_minmax", "var_minmax", "be_cov_ranges", "N", "nlZ"]}
+        records = []
+        for k, voxel in enumerate(voxels):
+            norm, reg_doc = n01_store.docs(fam, rows, k)
+            model = n01_store.model_from_docs(norm, reg_doc)
+            cases = cases_for(rows, k, fam, rng)
+            score(model, cases)
+            for case in cases:
+                case.update({c: None for c in ("probCSF", "probWM") if not np.isfinite(case[c])})
+            records.append({"voxel": int(voxel), "covariates": list(model.covariates),
+                            "params": nm03.row_params(rows, k), "cases": cases})
+        doc = {
+            "source": {
+                "store_family": attrs["family"],
+                "nmzarr_format_version": attrs["nmzarr_format_version"],
+                "mask_sha256": attrs.get("mask_sha256"),
+                "oracle": "nm_pipeline n01_store.docs + model_from_docs, n01_blr.predict",
+                "seed": args.seed,
+            },
+            "marker": marker,
+            "family": {"covariates": gattrs["covariates"], "batch_effect_dims": gattrs["batch_effect_dims"],
+                       "be_level_columns": gattrs["be_level_columns"], "dims": gattrs["dims"]},
+            "unmodelled_voxels": unmodelled.tolist(),
+            "voxels": records,
+        }
+        path = args.out / f"predict-{marker}.json"
+        path.write_text(json.dumps(doc, separators=(",", ":"), allow_nan=False) + "\n")
+        print(f"wrote {path} ({len(records)} voxels)", flush=True)
 
 
 if __name__ == "__main__":

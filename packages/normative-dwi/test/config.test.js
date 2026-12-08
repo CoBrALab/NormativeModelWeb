@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { clampingNotice, guessMarker, parseCovariates, parseMarker, trainingRange, zmapFileName } from "../src/config.js";
+import { clampingNotices, guessMarker, guessTissue, levelsText, outsideFileName, parseCovariates, parseMarker, zmapFileName } from "../src/config.js";
 
 test("markers are recognised from common file names", () => {
   for (const [name, marker] of [
@@ -21,19 +21,35 @@ test("ambiguous or unknown names are left for the user", () => {
   assert.equal(guessMarker("FAST.nii.gz"), null);
 });
 
-test("z-map file names", () => {
+test("output file names", () => {
   assert.equal(zmapFileName("ISOVF"), "ISOVF_zscore.nii.gz");
+  assert.equal(outsideFileName("OD"), "OD_outside_range.nii.gz");
 });
 
-test("training range covers only scored voxels", () => {
-  const ranges = Float64Array.from([45, 81, 10, 99, 46, 80]);
-  assert.deepEqual(trainingRange(ranges, Uint8Array.from([1, 0, 1])), { min: 45, max: 81 });
-  assert.equal(trainingRange(ranges, Uint8Array.from([0, 0, 0])), null);
+test("tissue probability maps are recognised from common file names", () => {
+  for (const [name, tissue] of [
+    ["maps_UKB_probCSF.nii.gz", "probCSF"],
+    ["maps_UKB_probWM.nii", "probWM"],
+    ["sub-01_label-CSF_probseg.nii.gz", "probCSF"],
+    ["sub-01_label-WM_probseg.nii.gz", "probWM"],
+  ]) assert.equal(guessTissue(name), tissue, name);
+  for (const name of ["maps_UKB_dti_FA.nii.gz", "csf_and_wm.nii.gz", "probGM.nii.gz"]) assert.equal(guessTissue(name), null, name);
+  // A marker map is never taken for a tissue map, nor the reverse.
+  assert.equal(guessMarker("maps_UKB_probCSF.nii.gz"), null);
 });
 
-test("clamping notice only when an age was clamped", () => {
-  assert.equal(clampingNotice(60, 0, { min: 45, max: 81 }), null);
-  assert.equal(clampingNotice(38, 1000, { min: 45.2, max: 81.4 }), "Age 38 is outside the model's 45–81 range; scored at the nearest age");
+test("a notice per clamped covariate, none when nothing was clamped", () => {
+  const none = { Age: 0, probCSF: 0, probWM: 0 };
+  assert.deepEqual(clampingNotices({ age: 60 }, { clamped: none }), []);
+  assert.deepEqual(clampingNotices({ age: 38 }, { clamped: { ...none, Age: 1000, probWM: 12 } }), [
+    "Age 38 is outside the training range at 1,000 voxels; scored at the range's nearest end",
+    "WM probability outside the training range at 12 voxels; scored at the range's nearest end",
+  ]);
+  assert.deepEqual(clampingNotices({ age: 60 }, { clamped: { ...none, probCSF: 3 } }), ["CSF probability outside the training range at 3 voxels; scored at the range's nearest end"]);
+});
+
+test("levels as text", () => {
+  assert.equal(levelsText({ Sex: "0", Scanner: "cheadle", Sequence: "UKB" }), "Sex=0, Scanner=cheadle, Sequence=UKB");
 });
 
 test("covariates need a plausible age and a sex", () => {

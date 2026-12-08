@@ -1,4 +1,4 @@
-import type { Covariates, Marker } from "./model.js";
+import type { Covariates, Marker, ScoreCounts, TissueCovariate } from "./model.js";
 
 /** The marker a file name names, or null when it names none or several. */
 export function guessMarker(fileName: string): Marker | null;
@@ -9,7 +9,11 @@ export function parseMarker(name: string): Marker | null;
 export function parseCovariates(age: string, sex: string): Covariates | null;
 /** Output file name for a marker's z-map. */
 export function zmapFileName(marker: Marker): string;
-/** Overall training range of age over the scored voxels, for the clamping warning. */
-export function trainingRange(covRanges: Float64Array, valid: Uint8Array): { min: number; max: number } | null;
-/** One status line about age clamping, or null when nothing was clamped. */
-export function clampingNotice(age: number, clamped: number, range: { min: number; max: number } | null): string | null;
+/** Output file name for a marker's out-of-range mask. */
+export function outsideFileName(marker: Marker): string;
+/** The tissue probability a file name names (probCSF or probWM), or null. */
+export function guessTissue(fileName: string): TissueCovariate | null;
+/** One status line per covariate that was clamped into the training range somewhere, or none. */
+export function clampingNotices(covariates: Pick<Covariates, "age">, counts: Pick<ScoreCounts, "clamped">): string[];
+/** The levels a subject is scored at, as "Sex=0, Scanner=cheadle, Sequence=UKB". */
+export function levelsText(levels: Record<string, string>): string;
