@@ -1,6 +1,6 @@
 diff --git a/.changeset/normative-dwi.md b/.changeset/normative-dwi.md
 new file mode 100644
-index 00000000..4466552b
+index 000000000..4466552be
 --- /dev/null
 +++ b/.changeset/normative-dwi.md
 @@ -0,0 +1,8 @@
@@ -13,28 +13,25 @@ index 00000000..4466552b
 +
 +`@neurodesk/normative-dwi` holds the store reader, the float64 kernel and the image I/O the app scores with, and a command line that runs them on a local model store folder: `normative-dwi --store STORE --age 72 --sex female FA.nii.gz MD.nii.gz` writes the same `<MARKER>_zscore.nii.gz` files as the app's CPU path, and `normative-dwi self-check` scores a generated store. It has no release yet; one follows the public model store.
 diff --git a/docs/architecture/offline-executables.md b/docs/architecture/offline-executables.md
-index 10b8c5c4..3fc92b87 100644
+index a1df93c15..b2edd2559 100644
 --- a/docs/architecture/offline-executables.md
 +++ b/docs/architecture/offline-executables.md
-@@ -63,6 +63,7 @@ Paths in this table are relative to the repository root. Existing implementation
- | `nesvor` | Slice-to-volume MRI reconstruction | `exes/compute-server` runs the pinned CUDA container on Linux with NVIDIA. Its archive includes the browser frontend; Docker, model preparation and real CUDA validation remain separate. |
- | `dicom2vid` | Volume-to-video conversion | `packages/dicom2vid/bin/dicom2vid.js` runs the app's readers, series selection and frame pipeline from `packages/dicom2vid`, draws frames into buffers and encodes VP9 with libvpx (libav.js WebAssembly) into the app's muxers; `exes/node-cli` packages it for Linux x64, Windows x64 and macOS arm64. Its release check holds frame count, size, timing and key frames to the recorded Chromium videos. WebM frame PSNR compares with both recorded browser frames and rendered source; MP4 frame PSNR compares with rendered source. Windowing, rotation and stretching remain web-only; MP4 is VP9, not H.264. |
+@@ -89,6 +89,7 @@ Paths in this table are relative to the repository root. Existing implementation
+ | `mri2vid` | Volume-to-video conversion | `packages/mri2vid/bin/mri2vid.js` runs the app's readers, series selection and frame pipeline from `packages/mri2vid`, draws frames into buffers and encodes VP9 with libvpx (libav.js WebAssembly) into the app's muxers; `exes/node-cli` packages it for Linux x64, Windows x64 and macOS arm64. Its release check holds frame count, size, timing and key frames to the recorded Chromium videos. WebM frame PSNR compares with both recorded browser frames and rendered source; MP4 frame PSNR compares with rendered source. Windowing, rotation and stretching remain web-only; MP4 is VP9, not H.264. |
+ | `reproin` | ReproIn DICOM to BIDS conversion | `reproinx` (rordenlab/reproin-rs) runs the app's Rust post-pass with native dcm2niix; reproin-rs builds and releases it. `packages/reproin/release.json` pins its release assets (`tag`, sha256, bytes), which Standalone links; `apps/reproin/validation/cli-check.mjs` compares its output with the web app's ZIP. The macOS binaries are unsigned (the instructions clear the quarantine flag); signing and notarization in reproin-rs remain a follow-up. |
  | `surfannotate` | No default batch equivalent | Manual surface ROI drawing and vertex selection. Excluded from this rollout. |
 +| `normative-dwi` | Voxelwise normative z-maps for DTI/NODDI maps | `packages/normative-dwi/bin/normative-dwi.js` runs the app's store reader, float64 kernel and image I/O from `packages/normative-dwi` on a local model store folder (`--store`) and writes the app's CPU z-maps. There is no `release.json` yet: the UK Biobank-derived store is not cleared for redistribution, so an archive could ship no models and `download-models` would have nothing to fetch. |
  | `zarro` | No default batch equivalent | Interactive OME-Zarr exploration. Conversion or extraction would be a separately scoped command. |
  | `dicomview` | No default batch equivalent | Interactive DICOM browsing. Its batch steps already ship as command lines: dcm2niix for conversion and dicompare for protocol summaries and checks. |
- 
+ | `pipeline-builder` | No default batch equivalent | Writes NeuroFlow workflows rather than processing images. `neuroflow-mcp` validates and runs exported workflows from the command line. |
 diff --git a/registry/app-information.yml b/registry/app-information.yml
-index f4415674..38beec9b 100644
+index d16753b70..81f7f9dcc 100644
 --- a/registry/app-information.yml
 +++ b/registry/app-information.yml
-@@ -1568,4 +1568,45 @@ apps:
-       - group: Visualization
+@@ -2842,3 +2842,44 @@ apps:
          title: NiiVue
          reference: "NiiVue Contributors. NiiVue: a WebGL2 medical image viewer [Computer software]."
--        url: https://github.com/niivue/niivue
-\ No newline at end of file
-+        url: https://github.com/niivue/niivue
+         url: https://github.com/niivue/niivue
 +
 +  normative-dwi:
 +    about:
@@ -77,19 +74,24 @@ index f4415674..38beec9b 100644
 +        reference: "NiiVue Contributors. NiiVue: a WebGL2 medical image viewer [Computer software]."
 +        url: https://github.com/niivue/niivue
 diff --git a/registry/apps.yml b/registry/apps.yml
-index 45711dca..79410270 100644
+index 606eebd08..b04373c0a 100644
 --- a/registry/apps.yml
 +++ b/registry/apps.yml
-@@ -769,3 +769,23 @@ apps:
+@@ -1832,3 +1832,28 @@ apps:
        shared_runtime: false
        browser_test: true
        release: false
 +  - id: normative-dwi
 +    path: normative-dwi
++    catalog: neuro
 +    title: Normative DWI
 +    description: Normative z-score maps for DTI and NODDI.
 +    categories: [diffusion-imaging]
 +    keywords: [normative model, z-score, DTI, NODDI, diffusion, UK Biobank, PCNtoolkit, Zarr]
++    anatomy: [brain]
++    modalities: [mri]
++    inputs: [nifti]
++    hardware: webgpu-optional
 +    legacy_domain: null
 +    runtime: vite-webgpu
 +    model_manifest: null
@@ -105,25 +107,25 @@ index 45711dca..79410270 100644
 +      browser_test: true
 +      release: false
 diff --git a/registry/offline-assets.lock.json b/registry/offline-assets.lock.json
-index 2a627176..9029cc76 100644
+index 93625c59f..1fc91ff7a 100644
 --- a/registry/offline-assets.lock.json
 +++ b/registry/offline-assets.lock.json
-@@ -4100,6 +4100,7 @@
-       "https://huggingface.co/datasets/neurodeskorg/webapps/resolve/4247dd46949521cf9cc21399c6015b41c0ca176f/dwi2trx/fixtures/dwi.nii.gz",
-       "https://huggingface.co/datasets/neurodeskorg/webapps/resolve/4247dd46949521cf9cc21399c6015b41c0ca176f/dwi2trx/fixtures/dwi.bval",
-       "https://huggingface.co/datasets/neurodeskorg/webapps/resolve/4247dd46949521cf9cc21399c6015b41c0ca176f/dwi2trx/fixtures/dwi.bvec"
+@@ -6808,6 +6808,7 @@
+     "deconvolution": [
+       "https://huggingface.co/datasets/neurodeskorg/webapps/resolve/02fb0301173cf259099cc528b944a54a92075a03/deconvolution/example/hela-phalloidin488-confocal.tif",
+       "https://huggingface.co/datasets/neurodeskorg/webapps/resolve/02fb0301173cf259099cc528b944a54a92075a03/deconvolution/example/README.md"
 -    ]
 +    ],
 +    "normative-dwi": []
    }
  }
 diff --git a/registry/offline-assets.sources.json b/registry/offline-assets.sources.json
-index 91f58eda..6333a44f 100644
+index b2730e3dd..fcd0a604d 100644
 --- a/registry/offline-assets.sources.json
 +++ b/registry/offline-assets.sources.json
-@@ -4332,7 +4332,8 @@
-         "bytes": 535,
-         "kind": "example"
+@@ -7545,7 +7545,8 @@
+         "kind": "attribution",
+         "license": "CC-BY-4.0"
        }
 -    ]
 +    ],
@@ -131,11 +133,23 @@ index 91f58eda..6333a44f 100644
    },
    "exclusions": [],
    "python": {
+diff --git a/registry/standalone-exceptions.json b/registry/standalone-exceptions.json
+index 5c84f88d5..3cd5d6ebd 100644
+--- a/registry/standalone-exceptions.json
++++ b/registry/standalone-exceptions.json
+@@ -24,5 +24,6 @@
+   "lightsheet-atlas": "the pipeline (apps/lightsheet-atlas/src) already runs in Node for its validation; a packaged command line is future work, and BrainGlobe's brainreg and cellfinder are the native tools for batch work",
+   "omezarr-convert": "no command line is packaged yet: @neurodesk/omezarr-convert runs in Node (validation/check-example.mjs), and bioformats2raw is the established native converter for batch work",
+   "histo2mri": "no command-line package yet: v1 runs its pipeline (src/core) in a browser worker only; its Greedy affine and warp downloads run in the Greedy command line (greedy-rs) for batch reslicing",
+-  "deconvolution": "no command line yet: the Rust core in exes/deconvolution and the committed WebAssembly module in packages/deconvolution are ready to package through exes/node-cli in a later release"
++  "deconvolution": "no command line yet: the Rust core in exes/deconvolution and the committed WebAssembly module in packages/deconvolution are ready to package through exes/node-cli in a later release",
++  "normative-dwi": "packages/normative-dwi/bin/normative-dwi.js scores a local model store folder; a release waits on a public model store"
+ }
 diff --git a/registry/standalone.json b/registry/standalone.json
-index 06812f50..0c349218 100644
+index 5fe71a9aa..dc8139d79 100644
 --- a/registry/standalone.json
 +++ b/registry/standalone.json
-@@ -1551,6 +1551,13 @@
+@@ -2566,6 +2566,13 @@
        "assets": [],
        "downloads": [],
        "containers": []
@@ -149,53 +163,11 @@ index 06812f50..0c349218 100644
      }
    }
  }
-diff --git a/scripts/desktop/workflows.mjs b/scripts/desktop/workflows.mjs
-index 8cdcb211..d322194f 100644
---- a/scripts/desktop/workflows.mjs
-+++ b/scripts/desktop/workflows.mjs
-@@ -10,7 +10,7 @@ import { expect } from '@playwright/test';
- import { verifyMuscleMapFullPipeline, createSyntheticMuscleMapNifti } from '../../test/musclemap-full-pipeline-smoke.mjs';
- import { startReferenceServer } from '../../test-utils/compute-reference-server.mjs';
- 
--export const workflowApps = ['nesvor', 'musclemap', 'vesselboost', 'spinalcordtoolbox', 'calmar', 'qsmbly', 'seedseg', 'dicompare', 'deface', 'easy-mp2rage', 'niimath', 'dicom2vid', 'browserqc', 'surfannotate', 'zarro', 'synthsr', 'synthseg', 'syncro', 'dwi2trx', 'edgereg', 'greedy', 'ants', 'brain2print', 'topofit', 'fireants', 'brain-extraction', 'disconnectome', 'carotid-flow', 'white-matter-lesions', 'lcmodel', 'elastix', 'dicomview', 'fastprep', 'noddi', 'degibbs'];
-+export const workflowApps = ['nesvor', 'musclemap', 'vesselboost', 'spinalcordtoolbox', 'calmar', 'qsmbly', 'seedseg', 'dicompare', 'deface', 'easy-mp2rage', 'niimath', 'dicom2vid', 'browserqc', 'surfannotate', 'zarro', 'synthsr', 'synthseg', 'syncro', 'dwi2trx', 'edgereg', 'greedy', 'ants', 'brain2print', 'topofit', 'fireants', 'brain-extraction', 'disconnectome', 'carotid-flow', 'white-matter-lesions', 'lcmodel', 'elastix', 'dicomview', 'fastprep', 'noddi', 'degibbs', 'normative-dwi'];
- 
- /**
-  * Anything a workflow needs before the desktop app starts. NeSVoR computes on a
-@@ -248,6 +248,28 @@ export async function verifyWorkflow(id, page, { root, resources, desktop, compu
-     assert.ok(result.bytes.length > 1000);
-     return { filename: result.filename, bytes: result.bytes.length };
-   }
-+  if (id === 'normative-dwi') {
-+    // A generated store (random parameters) and map, through the app's local-folder store input.
-+    const { syntheticMap, syntheticModel, writeSyntheticStore } = await import('../../packages/normative-dwi/src/synthetic-store.js');
-+    const folder = await mkdtemp(join(tmpdir(), 'offline-nmzarr-'));
-+    try {
-+      const model = syntheticModel();
-+      await writeSyntheticStore(join(folder, 'store'), model);
-+      const map = join(folder, 'sub-01_FA.nii');
-+      await writeFile(map, syntheticMap(model, 'FA').bytes);
-+      await page.locator('#imageInput').setInputFiles(map);
-+      await page.locator('#age').fill('66');
-+      await page.locator('#sex').selectOption('female');
-+      await page.locator('#advancedSettings').evaluate(details => { details.open = true; });
-+      await page.locator('#compute').selectOption('cpu');
-+      await page.locator('#storeFolder').setInputFiles(join(folder, 'store'));
-+      await expect(page.locator('#runButton')).toBeEnabled({ timeout: 60000 });
-+      await page.locator('#runButton').click();
-+      const button = '#resultList button:has-text("Download") >> nth=0';
-+      await expect(page.locator(button)).toBeEnabled({ timeout: 120000 });
-+      return nifti(await download(button));
-+    } finally { await rm(folder, { recursive: true, force: true }); }
-+  }
-   if (id === 'zarro') {
-     const folder = await mkdtemp(join(tmpdir(), 'offline-zarr-'));
-     try {
 diff --git a/scripts/lib/e2e-test-data.mjs b/scripts/lib/e2e-test-data.mjs
-index 823e5265..f1cbfb81 100644
+index a03a7e302..2b9b12594 100644
 --- a/scripts/lib/e2e-test-data.mjs
 +++ b/scripts/lib/e2e-test-data.mjs
-@@ -135,6 +135,8 @@ export const unpublished = {
+@@ -239,6 +239,8 @@ export const unpublished = {
    SCT_E2E_LESION_MS: 'SCT tutorial MS image has no redistribution licence; use a local sct_tutorial_data copy',
    CAROTID_FLOW_EXAMPLE: "the requesting lab's export, not licensed for release",
    TOPOFIT_SURFACE_REPLAY: 'OpenRecon validation surfaces, not licensed for release',
@@ -205,10 +177,10 @@ index 823e5265..f1cbfb81 100644
  
  // With `cpu`, only the app's CPU subset; for an app without one, nothing.
 diff --git a/test/app-information.test.mjs b/test/app-information.test.mjs
-index 99c1e524..bd722f83 100644
+index 1c5b2af4d..62454b511 100644
 --- a/test/app-information.test.mjs
 +++ b/test/app-information.test.mjs
-@@ -47,6 +47,7 @@ const REQUIRED_METHODS = {
+@@ -69,6 +69,7 @@ const REQUIRED_METHODS = {
    edgereg: ['afni.nimh.nih.gov', '10.1016/j.jneumeth.2016.03.001', 'github.com/niivue/niivue'],
    ants: ['10.1038/s41598-021-87564-6', '10.1016/j.neuroimage.2010.09.025', '10.1016/j.neuroimage.2026.122074', '10.1016/j.jneumeth.2016.03.001'],
    'carotid-flow': ['10.5281/zenodo.18712355', '10.1177/00359157740676P113', '10.1016/j.jneumeth.2016.03.001', 'github.com/niivue/niivue'],
@@ -216,15 +188,3 @@ index 99c1e524..bd722f83 100644
    disconnectome: ['10.1038/s41467-022-32595-4', 'github.com/neurolabusc/nii2tvx', 'github.com/niivue/niivue'],
    lcmodel: ['10.1002/mrm.1910300604', '10.1002/mrm.26091', '10.1002/mrm.25094', '10.1002/mp.12375', '10.1002/(SICI)1099-1492(199810)11:6<266::AID-NBM530>3.0.CO;2-J', '10.1002/nbm.4618', '10.1002/mrm.24391', '10.1002/mrm.20901', '10.1002/jmri.24903', '10.1016/j.jneumeth.2020.108827', '10.1016/j.neuroimage.2026.122074', '10.1002/mrm.29418', '10.1016/j.jneumeth.2016.03.001'],
    greedy: ['sites.google.com/view/greedyreg/about', 'github.com/pyushkevich/greedy', 'arxiv.org/abs/2506.11860', '10.1016/j.jneumeth.2016.03.001'],
-diff --git a/test/standalone.test.mjs b/test/standalone.test.mjs
-index 100230d6..cbfc3fc3 100644
---- a/test/standalone.test.mjs
-+++ b/test/standalone.test.mjs
-@@ -80,6 +80,7 @@ const WITHOUT_COMMAND_LINE = {
-   dicomview: 'interactive DICOM browser: dcm2niix and dicompare already ship as command lines',
-   degibbs: 'the degibbs command line follows its app, as noddi\'s does (docs/architecture/dwi-microstructure-design.md)',
-   noddi: 'the noddi command line is the next step of docs/architecture/dwi-microstructure-design.md; the app ships first',
-+  'normative-dwi': 'packages/normative-dwi/bin/normative-dwi.js scores a local model store folder; a release waits on a public model store',
-   fastprep: 'exes/fastprep drives separately installed niimath, brainchop, greedy-rs, synthsr, topofit and glm; a bundled release waits on packaging those (TopoFit licence pending)',
- };
- 
