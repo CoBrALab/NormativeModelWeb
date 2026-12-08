@@ -9,7 +9,7 @@ This repository develops **Normative DWI** ([`apps/normative-dwi`](apps/normativ
 | `apps/normative-dwi/` | The app (UI, WebGPU adapter, browser cache), with its docs (`docs/`: glossary, ADRs) |
 | `packages/normative-dwi/` | `@neurodesk/normative-dwi`: store reader, float64 kernel, image I/O and the `normative-dwi` command line, with their tests and the Python oracle (`validation/`) |
 | `vendor/webapps/` | `neurodesk/webapps` as a submodule, pinned to a commit; supplies the shared components, build scripts and checks |
-| `upstream/registry.patch` | Everything the app changes upstream outside `apps/normative-dwi` and `packages/normative-dwi`: registry entries, citations, test lists, desktop workflow, e2e test data, changeset |
+| `upstream/registry.patch` | Everything the app changes upstream outside `apps/normative-dwi` and `packages/normative-dwi`: registry entries, citations, test lists, the command-line exception, e2e test data, changeset |
 | `tools/link-upstream.sh` | Development wiring: installs the submodule, applies the patch, symlinks the app and package into it, installs this workspace |
 | `tools/export-upstream.sh` | Makes an upstream-ready tree (see Upstreaming) |
 | `benchmark/` | Speed and storage of the app's path (nmzarr store + kernel) against the training archives scored by PCNtoolkit, on synthetic models ([results](benchmark/RESULTS.md)). Not exported upstream |
@@ -73,7 +73,7 @@ cd /tmp/webapps-upstream && pnpm test:contracts && pnpm --filter normative-dwi b
 
 `export-upstream.sh` does three things:
 - copies `apps/normative-dwi` and `packages/normative-dwi` as real directories, with their docs, Python tools, READMEs and CHANGELOGs, but no local data;
-- applies `upstream/registry.patch`, which carries the registry and app-information entries, the test-list changes (`REQUIRED_METHODS`, `WITHOUT_COMMAND_LINE`), the offline-executables row, the desktop workflow, the e2e test-data entries and the changeset;
+- applies `upstream/registry.patch`, which carries the registry and app-information entries, the `REQUIRED_METHODS` entry, the `registry/standalone-exceptions.json` entry, the offline-executables row, the e2e test-data entries and the changeset (the desktop workflow is `apps/normative-dwi/test/offline.mjs`, which upstream discovers);
 - regenerates `pnpm-lock.yaml`. The patch does not carry the lockfile, because its entries depend on the upstream commit; the regenerated lockfile belongs in the upstream PR.
 
 The upstream pull request is that tree's diff, lockfile included.
