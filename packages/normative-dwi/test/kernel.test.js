@@ -1,109 +1,223 @@
-// CPU float64 kernel. Parity with PCNtoolkit (docs/adr/0001: |Δz| < 1e-6) needs
-// the local fixtures from validation/make_fixtures.py, which hold UK Biobank-derived
-// parameters and are never committed; the other tests use made-up parameters.
+// The float64 kernel. Parity with PCNtoolkit (|Δz| < 1e-6) is checked against
+// the committed, data-free reference on every run, and against the local
+// fixtures from validation/make_fixtures.py (UK Biobank-derived, never
+// committed) when they exist.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
-import { bsplineBasis, zmapCpu } from "../src/predictor/kernel.js";
-import { FIXTURE_MARKERS, fixtureParams, fixturesAvailable, loadFixture, sexOf } from "./fixtures.js";
-import { syntheticMap, syntheticModel, syntheticParams } from "../src/synthetic-store.js";
+import { covariateBit } from "../src/model.js";
+import { applyLevels } from "../src/model-store/design.js";
+import { bsplineBasis, choleskyLower, createScorer, levelColumns, zmapCpu } from "../src/predictor/kernel.js";
+import { syntheticMap, syntheticModel, syntheticParams, syntheticTissue } from "../src/synthetic-store.js";
+import { caseHasTissue, caseSubject, FIXTURE_MARKERS, fixtureModel, fixturesAvailable, loadFixture, loadReference } from "./fixtures.js";
 
 const TOLERANCE = 1e-6;
 
-// Committed and data-free: PCNtoolkit fitted these voxel models to simulated
-// data and scored the cases itself (validation/make_synthetic_reference.py), so CI
-// checks the kernel against an independent implementation on every run.
-test("CPU z matches PCNtoolkit on its own fits to simulated data (committed reference)", () => {
-  const reference = JSON.parse(readFileSync(new URL("./reference/synthetic-pcn.json", import.meta.url), "utf8"));
-  assert.ok(reference.voxels.some((r) => r.params.be_map[0] === 1), "includes swapped Sex columns");
+/** Score every case of every voxel alone; returns the worst |Δz| and the case count. */
+function checkCases(doc) {
   let worst = 0;
   let cases = 0;
-  for (const record of reference.voxels) {
-    const params = fixtureParams(reference, [record]);
+  for (const record of doc.voxels) {
+    const model = fixtureModel(doc, [record]);
     for (const c of record.cases) {
-      const { z, valid, clamped } = zmapCpu(params, { age: c.age, sex: sexOf(c.sex) }, [c.y]);
-      assert.equal(valid[0], 1);
-      assert.equal(clamped, c.clamped ? 1 : 0);
+      const scorer = createScorer(model, caseSubject(c), [c.y]);
+      scorer.score(model.block);
+      const { z, valid, outside } = scorer.result();
+      const label = `voxel ${record.voxel} ${JSON.stringify(c)}`;
+      if (c.z === null || !caseHasTissue(c)) {
+        assert.equal(valid[0], 0, label);
+        continue;
+      }
+      assert.equal(valid[0], 1, label);
+      const bits = c.clamped.reduce((sum, name) => sum | covariateBit(name), 0);
+      assert.equal(outside[0], bits, label);
       worst = Math.max(worst, Math.abs(z[0] - c.z));
       cases++;
     }
   }
-  assert.ok(cases >= 100 && worst < TOLERANCE, `max |Δz| ${worst} over ${cases} cases`);
+  return { worst, cases };
+}
+
+// Committed and data-free: the PCNtoolkit fork fitted these voxel models to
+// simulated data, nm_pipeline's converter wrote them as store rows, and its
+// numpy BLR scored the cases (validation/make_synthetic_reference.py).
+test("z matches PCNtoolkit on its own fits to simulated data (committed reference)", () => {
+  const reference = loadReference();
+  const sets = new Set(reference.voxels.map((r) => r.covariates.join()));
+  assert.equal(sets.size, 4, "every covariate set");
+  assert.ok(new Set(reference.voxels.map((r) => r.params.be_map.join())).size > 3, "several level numberings");
+  assert.ok(reference.voxels.some((r) => r.cases.some((c) => c.z === null)), "cases with no finite covariate");
+  const { worst, cases } = checkCases(reference);
+  assert.ok(cases >= 250 && worst < TOLERANCE, `max |Δz| ${worst} over ${cases} cases`);
 });
+
 const skip = fixturesAvailable() ? false : "no local fixtures (run validation/make_fixtures.py)";
 
 for (const marker of FIXTURE_MARKERS) {
-  test(`${marker}: CPU z matches PCNtoolkit at every fixture case`, { skip }, () => {
-    const fixture = loadFixture(marker);
-    let worst = 0;
-    let cases = 0;
-    for (const record of fixture.voxels) {
-      const params = fixtureParams(fixture, [record]);
-      for (const c of record.cases) {
-        const { z, valid, clamped } = zmapCpu(params, { age: c.age, sex: sexOf(c.sex) }, [c.y]);
-        assert.equal(valid[0], 1);
-        assert.equal(clamped, c.clamped ? 1 : 0, `voxel ${record.voxel} age ${c.age}`);
-        worst = Math.max(worst, Math.abs(z[0] - c.z));
-        cases++;
-      }
-    }
+  test(`${marker}: z matches PCNtoolkit at every fixture case`, { skip }, () => {
+    const { worst, cases } = checkCases(loadFixture(marker));
     assert.ok(worst < TOLERANCE, `max |Δz| ${worst} over ${cases} cases`);
   });
 }
 
-test("one call scores every voxel for the same subject", { skip }, () => {
-  const fixture = loadFixture("FA");
-  const params = fixtureParams(fixture);
-  const pick = (r) => r.cases.find((c) => c.sex === "1" && !c.clamped && c.age === r.cases[2 * 2].age);
-  const cases = fixture.voxels.map(pick);
-  // Same age for all voxels is not guaranteed by the fixture; score each voxel at its own case age.
-  for (const [v, c] of cases.entries()) {
-    const y = new Float64Array(params.nVox);
-    y[v] = c.y;
-    const { z, valid } = zmapCpu(params, { age: c.age, sex: "male" }, y);
-    assert.equal(valid.reduce((a, b) => a + b, 0), 1);
-    assert.ok(Math.abs(z[v] - c.z) < TOLERANCE);
+test("the subject's levels pick the right one-hot columns, and an unknown level is refused", () => {
+  const model = fixtureModel(loadReference());
+  const effects = levelColumns(model, { Sex: "1", Scanner: "reading", Sequence: "UKB" });
+  assert.deepEqual(effects.map((e) => e.effect), ["Sex", "Scanner", "Sequence"]);
+  assert.deepEqual(effects.map((e) => model.beLevelColumns[e.chosen]), ["Sex=1", "Scanner=reading", "Sequence=UKB"]);
+  assert.throws(() => levelColumns(model, { Sex: "1", Scanner: "leeds", Sequence: "UKB" }), /no batch-effect level Scanner=leeds/);
+  assert.throws(() => levelColumns(model, { Sex: "1", Sequence: "UKB" }), /No level given for batch effect Scanner/);
+});
+
+test("apply levels: the subject's sex, and each other effect's most common level", () => {
+  const columns = ["Scanner=cheadle", "Scanner=newcastle", "Scanner=reading", "Sequence=UKB", "Sex=0", "Sex=1"];
+  assert.deepEqual(applyLevels(columns, [900, 50, 900, 1, 0, 0], "1"), { Sex: "1", Scanner: "cheadle", Sequence: "UKB" });
+  assert.deepEqual(applyLevels(columns, [10, 50, 20, 1, 0, 0], "0"), { Sex: "0", Scanner: "newcastle", Sequence: "UKB" });
+});
+
+test("a voxel trained without the subject's level is not scored", () => {
+  const reference = loadReference();
+  const record = structuredClone(reference.voxels[0]);
+  record.params.be_map[reference.family.be_level_columns.indexOf("Scanner=reading")] = -1;
+  const model = fixtureModel(reference, [record]);
+  const c = record.cases[0];
+  const scorer = createScorer(model, { ...caseSubject(c), levels: { Sex: c.sex, Scanner: "reading", Sequence: "UKB" } }, [c.y]);
+  scorer.score(model.block);
+  assert.equal(scorer.result().valid[0], 0);
+  assert.equal(scorer.result().counts.unknownLevel, 1);
+});
+
+test("a store row whose weight count disagrees with its design is refused", () => {
+  const reference = loadReference();
+  const record = structuredClone(reference.voxels[0]);
+  record.params.n_weights -= 1;
+  const model = fixtureModel(reference, [record]);
+  const c = record.cases.find((k) => k.z !== null);
+  const scorer = createScorer(model, caseSubject(c), [c.y]);
+  assert.throws(() => scorer.score(model.block), /the design has 25 weights and 4 variance weights, the store 24 and 4/);
+});
+
+test("a be_map that does not number an effect's levels one column each is refused", () => {
+  const reference = loadReference();
+  const columns = reference.family.be_level_columns;
+  const c = reference.voxels[0].cases.find((k) => k.z !== null);
+  const chosen = columns.indexOf(`Sex=${c.sex}`);
+  const other = columns.indexOf(`Sex=${c.sex === "0" ? "1" : "0"}`);
+  for (const bad of [(map) => (map[chosen] = 5), (map) => (map[chosen] = map[other])]) {
+    const record = structuredClone(reference.voxels[0]);
+    bad(record.params.be_map);
+    const model = fixtureModel(reference, [record]);
+    const scorer = createScorer(model, caseSubject(c), [c.y]);
+    assert.throws(() => scorer.score(model.block), /be_map does not number the 2 Sex levels one column each/);
+  }
+});
+
+test("a be_map whose other levels of an effect collide or leave its block is refused", () => {
+  const reference = loadReference();
+  const columns = reference.family.be_level_columns;
+  const record0 = reference.voxels.find((r) => columns.filter((col, k) => col.startsWith("Scanner=") && r.params.be_map[k] >= 0).length === 3);
+  assert.ok(record0, "a voxel trained at three scanners");
+  const c = record0.cases.find((k) => k.z !== null);
+  const scanners = columns.flatMap((col, k) => (col.startsWith("Scanner=") ? [k] : []));
+  const others = scanners.filter((k) => k !== columns.indexOf(`Scanner=${c.scanner}`));
+  for (const bad of [(map) => (map[others[0]] = map[others[1]]), (map) => (map[others[0]] = 3)]) {
+    const record = structuredClone(record0);
+    bad(record.params.be_map);
+    const model = fixtureModel(reference, [record]);
+    const scorer = createScorer(model, caseSubject(c), [c.y]);
+    assert.throws(() => scorer.score(model.block), /be_map does not number the 3 Scanner levels one column each/);
+  }
+});
+
+test("a store too small for the kernel's arrays is refused", () => {
+  const reference = loadReference();
+  const c = reference.voxels[0].cases[0];
+  for (const [sizes, message] of [[{ nKnots: 7 }, /n_knots is 7, expected at least 8/], [{ nHyp: 6 }, /n_hyp is 6, expected at least 7 for 3 covariates/]]) {
+    const model = { ...fixtureModel(reference, [reference.voxels[0]]), ...sizes };
+    assert.throws(() => createScorer(model, caseSubject(c), [c.y]), message);
+  }
+});
+
+test("Cholesky of a leading block equals Cholesky of that block alone", () => {
+  // A 3×3 SPD matrix padded to 5×5 with an identity block, upper triangle row-major.
+  const A = [[4, 2, 0.6], [2, 5, 1.5], [0.6, 1.5, 3]];
+  const D = 5;
+  const tri = [];
+  for (let r = 0; r < D; r++) for (let c = r; c < D; c++) tri.push(r < 3 && c < 3 ? A[r][c] : r === c ? 1 : 0);
+  const L = new Float64Array(9);
+  choleskyLower(Float64Array.from(tri), 0, D, L, 3);
+  for (let r = 0; r < 3; r++) for (let c = 0; c <= r; c++) {
+    let s = 0;
+    for (let k = 0; k < 3; k++) s += L[r * 3 + k] * L[c * 3 + k];
+    assert.ok(Math.abs(s - A[r][c]) < 1e-12, `(${r},${c})`);
   }
 });
 
 const model = syntheticModel({ markers: ["FA"] });
-const firstModelled = (n) => {
-  const params = syntheticParams(model, "FA");
-  const picks = [...params.hasModel.keys()].filter((v) => params.hasModel[v]).slice(0, n);
-  return { params: { ...params, nVox: n, ...Object.fromEntries(["hasModel", "m", "aTriu", "hyp", "meanKnots", "inscaler", "outscaler", "beMap", "covRanges"].map((key) => {
-    const width = params[key].length / params.nVox;
-    return [key, params[key].constructor.from(picks.flatMap((v) => [...params[key].subarray(v * width, (v + 1) * width)]))];
-  })) }, picks };
-};
+const params = syntheticParams(model, "FA");
+const tissue = syntheticTissue(model);
+const subject = { age: 63, levels: applyLevels(params.beLevelColumns, params.levelTotals, "0"), tissue: { probCSF: tissue.probCSF.p, probWM: tissue.probWM.p } };
 
-test("missing values and unmodelled voxels are not scored", () => {
-  const { params } = firstModelled(4);
-  params.hasModel[3] = 0;
-  const { z, valid } = zmapCpu(params, { age: 60, sex: "female" }, [0, Number.NaN, Number.POSITIVE_INFINITY, 0.4]);
-  assert.deepEqual([...valid], [0, 0, 0, 0]);
-  assert.deepEqual([...z], [0, 0, 0, 0]);
+test("missing values and unmodelled voxels are not scored", async () => {
+  const y = syntheticMap(model, "FA").y;
+  // Values that are not numbers, at modelled voxels the map otherwise scores.
+  const modelled = [...y.keys()].filter((v) => model.params.FA.hasModel[v] && y[v] !== 0);
+  y[modelled[0]] = Number.NaN;
+  y[modelled[1]] = Number.POSITIVE_INFINITY;
+  y[modelled[2]] = Number.NEGATIVE_INFINITY;
+  const { z, valid, counts } = await zmapCpu(params, subject, y);
+  for (let v = 0; v < params.nVox; v++) {
+    if (!model.params.FA.hasModel[v] || y[v] === 0 || !Number.isFinite(y[v])) assert.equal(valid[v], 0);
+    if (!valid[v]) assert.equal(z[v], 0);
+  }
+  for (const v of modelled.slice(0, 3)) assert.equal(valid[v], 0, `y = ${y[v]}`);
+  assert.ok(counts.scored > 0.5 * params.nVox);
+  assert.ok(counts.missingCovariate > 0, "negative probabilities are missing");
+  assert.ok(counts.clamped.probCSF > 0 && counts.clamped.probWM > 0, "zero probabilities are clamped");
+});
+
+test("a tissue probability with no finite log drops the voxel even if its model does not use it", async () => {
+  const p = model.params.FA;
+  const y = syntheticMap(model, "FA").y;
+  const before = await zmapCpu(params, subject, y);
+  const v = before.valid.findIndex((valid, i) => valid && !p.covUsed[i * 3 + 1] && !p.covUsed[i * 3 + 2]);
+  assert.ok(v >= 0, "an age-only voxel");
+  for (const name of ["probCSF", "probWM"]) {
+    const probabilities = Float64Array.from(subject.tissue[name]);
+    probabilities[v] = -0.01;
+    const after = await zmapCpu(params, { ...subject, tissue: { ...subject.tissue, [name]: probabilities } }, y);
+    assert.equal(after.valid[v], 0, name);
+    assert.equal(after.counts.missingCovariate, before.counts.missingCovariate + 1, name);
+  }
 });
 
 test("a value count that does not match the store is rejected", () => {
-  const { params } = firstModelled(2);
-  assert.throws(() => zmapCpu(params, { age: 60, sex: "female" }, [0.4]), /Expected 2 values/);
+  assert.throws(() => createScorer(params, subject, [0.4]), new RegExp(`Expected ${params.nVox} values`));
 });
 
-test("a voxel whose precision is not positive definite is left unscored", () => {
-  const { params } = firstModelled(2);
-  for (let t = 0; t < 45; t++) params.aTriu[t] = 0; // voxel 0: A = 0
-  params.aTriu[0] = -1;
-  const { z, valid } = zmapCpu(params, { age: 60, sex: "female" }, [0.4, 0.4]);
-  assert.deepEqual([...valid], [0, 1]);
-  assert.equal(z[0], 0);
-  assert.ok(Number.isFinite(z[1]));
+test("a voxel whose precision is not positive definite is left unscored", async () => {
+  const broken = syntheticModel({ markers: ["FA"] });
+  const p = broken.params.FA;
+  const v = p.hasModel.indexOf(1);
+  const nTri = (25 * 26) / 2;
+  p.aTriu.fill(0, v * nTri, (v + 1) * nTri);
+  p.aTriu[v * nTri] = -1;
+  const y = syntheticMap(broken, "FA").y;
+  y[v] = 0.4;
+  const brokenParams = syntheticParams(broken, "FA");
+  const { z, valid } = await zmapCpu(brokenParams, { ...subject, levels: applyLevels(brokenParams.beLevelColumns, brokenParams.levelTotals, "0") }, y);
+  assert.equal(valid[v], 0);
+  assert.equal(z[v], 0);
 });
 
-test("the synthetic store's maps score finite z wherever there is a model and a value", () => {
-  const params = syntheticParams(model, "FA");
-  const { y } = syntheticMap(model, "FA");
-  const { valid } = zmapCpu(params, { age: 70, sex: "male" }, y);
-  for (let v = 0; v < params.nVox; v++) assert.equal(valid[v], params.hasModel[v] && y[v] !== 0 ? 1 : 0);
+test("scoring in blocks matches scoring at once, and an aborted signal cancels it", async () => {
+  const y = syntheticMap(model, "FA").y;
+  const whole = createScorer(params, subject, y);
+  for await (const block of params.blocks()) whole.score(block);
+  const blocked = await zmapCpu(params, subject, y);
+  assert.deepEqual(blocked.z, whole.result().z);
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(zmapCpu(params, subject, y, { signal: controller.signal }), { name: "AbortError" });
 });
 
 // scipy BSpline.design_matrix(x, knots, 3, extrapolate=True) on made-up knots

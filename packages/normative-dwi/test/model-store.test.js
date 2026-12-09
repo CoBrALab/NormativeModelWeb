@@ -1,13 +1,14 @@
-// ModelStore against the real nmzarr store on disk, through the local-folder
+// ModelStore against a real nmzarr 0.3 store on disk, through the local-folder
 // adapter (a fake directory handle backed by node:fs). Skipped unless
 // NMZARR_STORE points at a store, e.g.
-//   NMZARR_STORE=/scratch/parent41/proc_nm/opt_inference/stores/ukb_blr_agesex.zarr
+//   NMZARR_STORE=/scratch/parent41/voxel_nm/Analyses/norm_models_BLR_synthseg/results/models_v03.zarr
 import assert from "node:assert/strict";
 import test from "node:test";
 import { openModelStore } from "../src/model-store/index.js";
+import { applyLevels } from "../src/model-store/design.js";
 import { directoryStore } from "../src/model-store/directory-store.js";
-import { zmapCpu } from "../src/predictor/kernel.js";
-import { FIXTURE_MARKERS, fixturesAvailable, loadFixture, sexOf } from "./fixtures.js";
+import { createScorer } from "../src/predictor/kernel.js";
+import { caseHasTissue, caseSubject, FIXTURE_MARKERS, fixturesAvailable, loadFixture } from "./fixtures.js";
 import { folderDirectory } from "../src/node.js";
 
 const notFound = () => Object.assign(new Error("not found"), { name: "NotFoundError" });
@@ -18,37 +19,53 @@ const skipParity = skip || (fixturesAvailable() ? false : "no local fixtures (ru
 
 test("opens the store and exposes template space", { skip }, async () => {
   const store = await openModelStore({ kind: "directory", handle: folderDirectory(STORE) });
-  assert.equal(store.family, "ukb_blr_agesex");
   assert.deepEqual([...store.markers].sort(), [...FIXTURE_MARKERS].sort());
   assert.deepEqual(store.grid.shape, [97, 115, 97]);
   assert.equal(store.grid.nVox, 304327);
-  assert.deepEqual([...store.grid.affine], [0, 0, 2, -96, 0, 2, 0, -132, 2, 0, 0, -78, 0, 0, 0, 1]);
+  // NIfTI (nibabel) axis order, unlike the 0.1 stores (MINC order).
+  assert.deepEqual([...store.grid.affine], [2, 0, 0, -96, 0, 2, 0, -132, 0, 0, 2, -78, 0, 0, 0, 1]);
+});
+
+test("the UK Biobank models are applied at Scanner=cheadle, Sequence=UKB", { skip, timeout: 120000 }, async () => {
+  const store = await openModelStore({ kind: "directory", handle: folderDirectory(STORE) });
+  const model = await store.loadMarker("FA");
+  assert.deepEqual(applyLevels(model.beLevelColumns, model.levelTotals, "0"), { Sex: "0", Scanner: "cheadle", Sequence: "UKB" });
 });
 
 for (const marker of FIXTURE_MARKERS) {
-  test(`${marker}: parameters read from the store reproduce the PCNtoolkit fixtures`, { skip: skipParity, timeout: 300000 }, async () => {
+  test(`${marker}: rows streamed from the store reproduce the PCNtoolkit fixtures`, { skip: skipParity, timeout: 300000 }, async () => {
     const store = await openModelStore({ kind: "directory", handle: folderDirectory(STORE) });
-    const fractions = [];
-    const params = await store.loadMarker(marker, { onProgress: (f) => fractions.push(f) });
-    assert.equal(params.nVox, store.grid.nVox);
-    assert.ok(fractions.length > 9 && Math.abs(fractions.at(-1) - 1) < 1e-12);
-
+    const model = await store.loadMarker(marker);
+    assert.equal(model.nVox, store.grid.nVox);
     const fixture = loadFixture(marker);
+    const byVoxel = new Map(fixture.voxels.map((r) => [r.voxel, r]));
+    const unmodelled = new Set(fixture.unmodelled_voxels);
     let worst = 0;
-    for (const record of fixture.voxels) {
-      const v = record.voxel;
-      assert.equal(params.hasModel[v], 1);
-      assert.deepEqual([...params.m.subarray(v * 9, v * 9 + 9)], record.params.m);
-      for (const c of record.cases.filter((_, k) => k % 8 === 0)) {
-        const y = new Float64Array(params.nVox);
-        y[v] = c.y;
-        const { z, valid } = zmapCpu(params, { age: c.age, sex: sexOf(c.sex) }, y);
-        assert.equal(valid[v], 1);
-        worst = Math.max(worst, Math.abs(z[v] - c.z));
+    let checked = 0;
+    const fractions = [];
+    for await (const block of model.blocks({ onProgress: (f) => fractions.push(f) })) {
+      for (let v = block.start; v < block.stop; v++) {
+        if (unmodelled.has(v)) assert.equal(block.hasModel[v - block.start], 0);
+        const record = byVoxel.get(v);
+        if (!record) continue;
+        const b = v - block.start;
+        assert.equal(block.hasModel[b], 1);
+        assert.deepEqual([...block.m.subarray(b * model.D, (b + 1) * model.D)], record.params.m);
+        for (const c of record.cases.filter((k) => k.z !== null && caseHasTissue(k))) {
+          const y = new Float64Array(model.nVox);
+          y[v] = c.y;
+          const subject = caseSubject(c);
+          const tissue = Object.fromEntries(Object.entries(subject.tissue).map(([name, [p]]) => [name, new Float64Array(model.nVox).fill(p)]));
+          const scorer = createScorer(model, { ...subject, tissue }, y);
+          scorer.score(block, v, v + 1);
+          assert.equal(scorer.result().valid[v], 1);
+          worst = Math.max(worst, Math.abs(scorer.result().z[v] - c.z));
+          checked++;
+        }
       }
     }
-    for (const v of fixture.unmodelled_voxels) assert.equal(params.hasModel[v], 0);
-    assert.ok(worst < 1e-6, `max |Δz| ${worst}`);
+    assert.ok(fractions.length > 9 && fractions.at(-1) === 1);
+    assert.ok(checked > 500 && worst < 1e-6, `max |Δz| ${worst} over ${checked} cases`);
   });
 }
 

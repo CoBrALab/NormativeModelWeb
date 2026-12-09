@@ -46,20 +46,49 @@ export function parseCovariates(age, sex) {
 /** Output file name for a marker's z-map. */
 export const zmapFileName = (marker) => `${marker}_zscore.nii.gz`;
 
-/** Overall training range of age over the scored voxels, for the clamping warning. */
-export function trainingRange(covRanges, valid) {
-  let min = Infinity;
-  let max = -Infinity;
-  for (let v = 0; v < valid.length; v++) {
-    if (!valid[v]) continue;
-    min = Math.min(min, covRanges[2 * v]);
-    max = Math.max(max, covRanges[2 * v + 1]);
-  }
-  return Number.isFinite(min) ? { min, max } : null;
+/** Output file name for a marker's out-of-range mask. */
+export const outsideFileName = (marker) => `${marker}_outside_range.nii.gz`;
+
+const TISSUE_TOKENS = { PROBCSF: "probCSF", PROBWM: "probWM" };
+/** Tissue words that name a probability map only in a BIDS *_probseg name (the suffix): alone they may be a mask. */
+const PROBSEG_TOKENS = { CSF: "probCSF", WM: "probWM" };
+
+/** The tissue probability a file name names (probCSF or probWM, as in maps_UKB_probCSF.nii.gz or label-CSF_probseg.nii.gz), or null. */
+export function guessTissue(fileName) {
+  const tokens = fileName.replace(/\.nii(\.gz)?$/i, "").toUpperCase().split(/[^A-Z0-9]+/);
+  const names = tokens.filter(Boolean).at(-1) === "PROBSEG" ? { ...TISSUE_TOKENS, ...PROBSEG_TOKENS } : TISSUE_TOKENS;
+  const found = new Set(tokens.map((t) => names[t]).filter(Boolean));
+  return found.size === 1 ? [...found][0] : null;
 }
 
-/** One status line about age clamping, or null when nothing was clamped. */
-export function clampingNotice(age, clamped, range) {
-  if (!clamped || !range) return null;
-  return `Age ${age} is outside the model's ${Math.round(range.min)}–${Math.round(range.max)} range; scored at the nearest age`;
+/**
+ * What a file name says a map is: a marker, a tissue probability, or null
+ * when it names neither, or both (space-FA_label-WM_probseg), for the user
+ * to choose.
+ */
+export function guessRole(fileName) {
+  const marker = guessMarker(fileName);
+  const tissue = guessTissue(fileName);
+  return marker && tissue ? null : (marker ?? tissue);
 }
+
+/** One status line per reason that left voxels with a model and a value unscored, or none. */
+export function skippedNotices(counts) {
+  const notices = [];
+  if (counts.missingCovariate) notices.push(`${counts.missingCovariate.toLocaleString("en")} voxels not scored: the CSF or WM probability there is −1e-6 or less, or not a number, so its log is undefined`);
+  if (counts.unknownLevel) notices.push(`${counts.unknownLevel.toLocaleString("en")} voxels not scored: their models were never trained at this sex, scanner and sequence`);
+  return notices;
+}
+
+/** One status line per covariate that was clamped into the training range somewhere, or none. */
+export function clampingNotices(covariates, counts) {
+  const notices = [];
+  if (counts.clamped.Age) notices.push(`Age ${covariates.age} is outside the training range at ${counts.clamped.Age.toLocaleString("en")} voxels; scored at the range's nearest end`);
+  for (const [name, label] of [["probCSF", "CSF"], ["probWM", "WM"]]) {
+    if (counts.clamped[name]) notices.push(`${label} probability outside the training range at ${counts.clamped[name].toLocaleString("en")} voxels; scored at the range's nearest end`);
+  }
+  return notices;
+}
+
+/** The levels a subject is scored at, as "Sex=0, Scanner=cheadle, Sequence=UKB". */
+export const levelsText = (levels) => Object.entries(levels).map(([effect, level]) => `${effect}=${level}`).join(", ");

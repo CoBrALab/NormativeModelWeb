@@ -1,8 +1,10 @@
-// A small nmzarr store (format 0.1) with RANDOM parameters, and maps on its
+// A small nmzarr store (format 0.3) with RANDOM parameters, and maps on its
 // grid, for whatever needs a whole store without data: the command line's
-// self-check, browser e2e, GPU vs CPU parity, the desktop workflow. Nothing
-// here comes from a fitted model; scientific parity with PCNtoolkit is tested
-// separately (validation/make_fixtures.py).
+// self-check, browser e2e, the desktop workflow. Its design is nm_pipeline's
+// SynthSeg family: per-voxel covariate sets (Age with any of log probCSF and
+// log probWM), batch effects Sex, Scanner and Sequence, rows padded to D = 25.
+// Nothing here comes from a fitted model; scientific parity with PCNtoolkit
+// is tested separately (validation/make_synthetic_reference.py).
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -26,7 +28,7 @@ export function makeNifti(dims, affine, data, { voxOffset = 352 } = {}) {
 }
 
 export const SYNTHETIC_MARKERS = ["FA", "MD", "ICVF", "ISOVF", "OD"];
-export const SYNTHETIC_FAMILY = "synthetic_blr_agesex";
+export const SYNTHETIC_FAMILY = "synthetic_blr_synthseg";
 
 /** Deterministic PRNG (mulberry32) and a normal sampler. */
 export function random(seed) {
@@ -44,10 +46,24 @@ export function random(seed) {
 
 const DEGREE = 3;
 const KNOTS = 10;
-const D = KNOTS - DEGREE - 1 + 1 + 2;
+const N_BASIS = KNOTS - DEGREE - 1;
+export const SYNTHETIC_COVARIATES = ["Age", "probCSF", "probWM"];
+const BE_DIMS = ["Sex", "Scanner", "Sequence"];
+const LEVELS = { Sex: ["0", "1"], Scanner: ["cheadle", "newcastle", "reading"], Sequence: ["UKB"] };
+// Sorted by name, then level, as nm_pipeline's converter orders them.
+export const SYNTHETIC_LEVEL_COLUMNS = ["Scanner=cheadle", "Scanner=newcastle", "Scanner=reading", "Sequence=UKB", "Sex=0", "Sex=1"];
+const COV_SETS = [[0, 1, 2], [0, 1], [0, 2], [0]];
+const DIMS = { D: 3 * N_BASIS + 1 + SYNTHETIC_LEVEL_COLUMNS.length, n_hyp: 7, n_gamma: 2, n_knots: KNOTS, n_cov: 3, n_be_levels: SYNTHETIC_LEVEL_COLUMNS.length };
+const D = DIMS.D;
+// Covariate distributions in model units (age in years, tissue as log(p + 1e-6)).
+const COV_SCALE = [
+  { mean: 60, sd: 7, lo: 45, hi: 80 },
+  { mean: -2, sd: 0.8, lo: -4.5, hi: -0.05 },
+  { mean: -0.6, sd: 0.4, lo: -2.2, hi: -0.01 },
+];
 
 function cubicBasis(knots, x) {
-  // Cox–de Boor on the base interval only (training ages lie inside it).
+  // Cox–de Boor on the base interval only (training values lie inside it).
   const n = knots.length - DEGREE - 1;
   let B = knots.slice(0, -1).map((t, i) => (t <= x && x < knots[i + 1] ? 1 : 0));
   for (let d = 1; d <= DEGREE; d++) {
@@ -61,9 +77,10 @@ function cubicBasis(knots, x) {
 }
 
 /**
- * Random voxel models on a small grid, shaped like the ukb_blr_agesex design.
- * The posterior precision A is built from a collinear training design, so it
- * is ill-conditioned the way real stores are.
+ * Random voxel models on a small grid, shaped like nm_pipeline's SynthSeg
+ * family. The posterior precision A is built from a collinear training
+ * design, so it is ill-conditioned the way real stores are. A few voxels were
+ * never trained on Scanner=reading (be_map −1), as in real stores.
  */
 export function syntheticModel({ shape = [12, 14, 12], seed = 7, markers = SYNTHETIC_MARKERS } = {}) {
   const rng = random(seed);
@@ -81,38 +98,78 @@ export function syntheticModel({ shape = [12, 14, 12], seed = 7, markers = SYNTH
   const nVox = ijk.length / 3;
   // Store (MINC) axis order: array dim 0 is world z, like the real store.
   const affine = [0, 0, 2, -12, 0, 2, 0, -14, 2, 0, 0, -12, 0, 0, 0, 1];
+  const nBe = SYNTHETIC_LEVEL_COLUMNS.length;
 
   const params = {};
   for (const marker of markers) {
     const p = {
-      hasModel: new Uint8Array(nVox), m: new Float64Array(nVox * D), aTriu: new Float64Array((nVox * D * (D + 1)) / 2),
-      hyp: new Float64Array(nVox * 5), meanKnots: new Float64Array(nVox * KNOTS), inscaler: new Float64Array(nVox * 4),
-      outscaler: new Float64Array(nVox * 4), beMap: new Int16Array(nVox * 2), covRanges: new Float64Array(nVox * 2),
+      hasModel: new Uint8Array(nVox), covUsed: new Uint8Array(nVox * 3), nWeights: new Int16Array(nVox).fill(-1),
+      nVarWeights: new Int16Array(nVox).fill(-1), m: new Float64Array(nVox * D).fill(Number.NaN),
+      aTriu: new Float64Array((nVox * D * (D + 1)) / 2).fill(Number.NaN), hyp: new Float64Array(nVox * 7).fill(Number.NaN),
+      gamma: new Float64Array(nVox * 2).fill(Number.NaN), meanKnots: new Float64Array(nVox * 3 * KNOTS).fill(Number.NaN),
+      inscaler: new Float64Array(nVox * 3 * 4).fill(Number.NaN), outscaler: new Float64Array(nVox * 4).fill(Number.NaN),
+      beMap: new Int16Array(nVox * nBe).fill(-1), beCounts: new Int32Array(nVox * nBe), covRanges: new Float64Array(nVox * 3 * 2).fill(Number.NaN),
     };
     for (let v = 0; v < nVox; v++) {
-      p.hasModel[v] = rng.uniform() < 0.85 ? 1 : 0;
-      const lo = 45 + rng.uniform(), hi = 80 + rng.uniform();
-      const mean = 60 + 2 * rng.normal(), sd = 7 + rng.uniform();
-      p.inscaler.set([mean, sd, lo, hi], 4 * v);
-      p.covRanges.set([lo, hi], 2 * v);
-      const xlo = (lo - mean) / sd, xhi = (hi - mean) / sd, pad = 0.2 * (xhi - xlo);
-      const a = xlo - pad, b = xhi + pad;
-      const knots = [a, a, a, ...Array.from({ length: 4 }, (_, i) => a + ((b - a) * i) / 3), b, b, b];
-      p.meanKnots.set(knots, KNOTS * v);
-      const flipped = rng.uniform() < 0.2;
-      p.beMap.set(flipped ? [1, 0] : [0, 1], 2 * v);
-      // Precision = β ΦᵀΦ + αI over a synthetic training sample (collinear design).
+      if (rng.uniform() >= 0.85) continue;
+      p.hasModel[v] = 1;
+      const used = COV_SETS[Math.floor(rng.uniform() * COV_SETS.length)];
+      const knots = [];
+      for (const c of used) {
+        p.covUsed[v * 3 + c] = 1;
+        const s = COV_SCALE[c];
+        const lo = s.lo + 0.1 * s.sd * rng.uniform(), hi = s.hi - 0.1 * s.sd * rng.uniform();
+        const mean = s.mean + 0.1 * s.sd * rng.normal(), sd = s.sd * (1 + 0.1 * rng.uniform());
+        p.inscaler.set([mean, sd, lo, hi], (v * 3 + c) * 4);
+        p.covRanges.set([lo, hi], (v * 3 + c) * 2);
+        const xlo = (lo - mean) / sd, xhi = (hi - mean) / sd, pad = 0.2 * (xhi - xlo);
+        const a = xlo - pad, b = xhi + pad;
+        const k = [a, a, a, ...Array.from({ length: 4 }, (_, i) => a + ((b - a) * i) / 3), b, b, b];
+        p.meanKnots.set(k, (v * 3 + c) * KNOTS);
+        knots.push({ k, xlo, xhi });
+      }
+      // Levels: PCNtoolkit numbers them in order of first appearance.
+      const present = { Sex: LEVELS.Sex, Scanner: rng.uniform() < 0.05 ? LEVELS.Scanner.slice(0, 2) : LEVELS.Scanner, Sequence: LEVELS.Sequence };
+      const offsets = {};
+      let width = used.length * N_BASIS + 1;
+      for (const effect of BE_DIMS) {
+        const order = [...present[effect]];
+        for (let i = order.length - 1; i > 0; i--) {
+          const j = Math.floor(rng.uniform() * (i + 1));
+          [order[i], order[j]] = [order[j], order[i]];
+        }
+        order.forEach((level, k) => {
+          const column = SYNTHETIC_LEVEL_COLUMNS.indexOf(`${effect}=${level}`);
+          p.beMap[v * nBe + column] = k;
+          p.beCounts[v * nBe + column] = level === "cheadle" ? 5000 + Math.floor(1000 * rng.uniform()) : 1 + Math.floor(3000 * rng.uniform());
+        });
+        offsets[effect] = width;
+        width += order.length;
+      }
+      const n = width;
+      p.nWeights[v] = n;
+      p.nVarWeights[v] = used.length + 1;
+      // Precision = β ΦᵀΦ + αI over a synthetic training sample (collinear
+      // design), padded to D with an identity block as the converter does.
       const beta = 4, alpha = 1e-3;
-      const A = Array.from({ length: D }, (_, r) => Array.from({ length: D }, (_, c) => (r === c ? alpha : 0)));
+      const A = Array.from({ length: D }, (_, r) => Array.from({ length: D }, (_, c) => (r === c ? (r < n ? alpha : 1) : 0)));
       for (let s = 0; s < 300; s++) {
-        const x = xlo + (xhi - xlo) * rng.uniform();
-        const phi = [...cubicBasis(knots, x), 1, 0, 0];
-        phi[D - 2 + (rng.uniform() < 0.5 ? 0 : 1)] = 1;
-        for (let r = 0; r < D; r++) for (let c = 0; c < D; c++) A[r][c] += beta * phi[r] * phi[c];
+        const phi = new Array(n).fill(0);
+        knots.forEach(({ k, xlo, xhi }, q) => cubicBasis(k, xlo + (xhi - xlo) * rng.uniform()).forEach((value, r) => (phi[q * N_BASIS + r] = value)));
+        phi[used.length * N_BASIS] = 1;
+        for (const effect of BE_DIMS) {
+          const levels = present[effect];
+          const level = levels[Math.floor(rng.uniform() * levels.length)];
+          phi[offsets[effect] + p.beMap[v * nBe + SYNTHETIC_LEVEL_COLUMNS.indexOf(`${effect}=${level}`)]] = 1;
+        }
+        for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) A[r][c] += beta * phi[r] * phi[c];
       }
       for (let r = 0, t = (v * D * (D + 1)) / 2; r < D; r++) for (let c = r; c < D; c++, t++) p.aTriu[t] = A[r][c];
-      for (let d = 0; d < D; d++) p.m[v * D + d] = 0.3 * rng.normal();
-      p.hyp.set([0.1 * rng.normal(), Math.log(4) + 0.1 * rng.normal(), 0.2 * rng.normal(), 0.1 * rng.normal(), Math.log(alpha)], 5 * v);
+      for (let d = 0; d < D; d++) p.m[v * D + d] = d < n ? 0.3 * rng.normal() : 0;
+      const w = Array.from({ length: used.length }, () => 0.1 * rng.normal());
+      const gamma = [0.2 * rng.normal(), 0.1 * rng.normal()];
+      p.hyp.set([...w, Math.log(4) + 0.1 * rng.normal(), ...gamma, Math.log(alpha)], 7 * v);
+      p.gamma.set(gamma, 2 * v);
       const outMean = marker === "MD" ? 8e-4 : 0.45, outSd = marker === "MD" ? 1.5e-4 : 0.12;
       p.outscaler.set([outMean, outSd, outMean - 4 * outSd, outMean + 4 * outSd], 4 * v);
     }
@@ -220,23 +277,30 @@ async function wholeArray(data, shape, dataType, zstd) {
   return { meta, files: [{ key: ["c", ...shape.map(() => "0")].join("/"), bytes }] };
 }
 
+const PART = { basis_name: "bspline", degree: 3, nknots: 4, left_expand: 0.2, right_expand: 0.2, knot_method: "uniform", include_linear: false, basis_function: "BsplineBasisFunction" };
 const MARKER_ATTRS = {
-  covariates: ["Age"],
-  batch_effects: { Sex: ["0", "1"] },
-  be_level_columns: ["Sex=0", "Sex=1"],
+  covariates: SYNTHETIC_COVARIATES,
+  batch_effects: LEVELS,
+  batch_effect_dims: BE_DIMS,
+  be_level_columns: SYNTHETIC_LEVEL_COLUMNS,
+  dims: DIMS,
   inscaler: "standardize",
   outscaler: "standardize",
   y_transform: null,
+  regression_state: { is_from_dict: true, transfered: false },
   regression: {
     type: "BLR", warp_name: "warpsinharcsinh", warp_reparam: true, heteroskedastic: true, fixed_effect: true,
-    fixed_effect_slope: false, fixed_effect_var: false, ard: false, var_D: 2, n_hyp: 5, n_gamma: 2,
+    fixed_effect_slope: false, fixed_effect_var: false, ard: false, var_D: 4, n_hyp: 7, n_gamma: 2, models_variance: true,
   },
-  basis_mean: { basis_name: "bspline", degree: 3, nknots: 4, include_linear: false },
-  basis_var: { basis_name: "linear" },
+  basis_mean: { basis_function: "CompositeBasis", part: PART },
+  basis_var: { basis_name: "linear", basis_function: "LinearBasisFunction", basis_column: 0 },
 };
 
-/** Write the model as an nmzarr store folder; returns the folder. */
-export async function writeSyntheticStore(dir, model) {
+/**
+ * Write the model as an nmzarr store folder; returns the folder. The marker
+ * arrays named in `whole` are written as one zstd chunk instead of sharded.
+ */
+export async function writeSyntheticStore(dir, model, { whole = [] } = {}) {
   const { blosc, zstd } = await codecs();
   const nodes = {};
   const files = [];
@@ -249,27 +313,34 @@ export async function writeSyntheticStore(dir, model) {
   add("affine", await wholeArray(Float64Array.from(model.affine), [4, 4], "float64", zstd));
   add("ijk", await wholeArray(model.ijk, [model.nVox, 3], "int32", zstd));
   const n = model.nVox;
+  const nBe = SYNTHETIC_LEVEL_COLUMNS.length;
   for (const marker of model.markers) {
     const p = model.params[marker];
-    const group = { zarr_format: 3, node_type: "group", attributes: { ...MARKER_ATTRS, dims: { D, n_hyp: 5, n_knots: KNOTS, n_cov: 1, n_be_levels: 2 } } };
+    const nModels = p.hasModel.reduce((a, b) => a + b, 0);
+    const group = { zarr_format: 3, node_type: "group", attributes: { ...MARKER_ATTRS, n_models: nModels } };
     nodes[marker] = group;
     files.push([join(marker, "zarr.json"), JSON.stringify(group)]);
     for (const [name, data, shape, dataType] of [
       ["has_model", p.hasModel, [n], "bool"],
+      ["cov_used", p.covUsed, [n, 3], "bool"],
+      ["n_weights", p.nWeights, [n], "int16"],
+      ["n_var_weights", p.nVarWeights, [n], "int16"],
       ["m", p.m, [n, D], "float64"],
       ["A_triu", p.aTriu, [n, (D * (D + 1)) / 2], "float64"],
-      ["hyp", p.hyp, [n, 5], "float64"],
-      ["mean_knots", p.meanKnots, [n, KNOTS], "float64"],
-      ["inscaler", p.inscaler, [n, 1, 4], "float64"],
+      ["hyp", p.hyp, [n, 7], "float64"],
+      ["gamma", p.gamma, [n, 2], "float64"],
+      ["mean_knots", p.meanKnots, [n, 3, KNOTS], "float64"],
+      ["inscaler", p.inscaler, [n, 3, 4], "float64"],
       ["outscaler", p.outscaler, [n, 4], "float64"],
-      ["be_map", p.beMap, [n, 2], "int16"],
-      ["cov_ranges", p.covRanges, [n, 1, 2], "float64"],
-    ]) add(`${marker}/${name}`, await shardedArray(data, shape, dataType, blosc));
+      ["be_map", p.beMap, [n, nBe], "int16"],
+      ["be_counts", p.beCounts, [n, nBe], "int32"],
+      ["cov_ranges", p.covRanges, [n, 3, 2], "float64"],
+    ]) add(`${marker}/${name}`, whole.includes(name) ? await wholeArray(data, shape, dataType, zstd) : await shardedArray(data, shape, dataType, blosc));
   }
   const root = {
     zarr_format: 3,
     node_type: "group",
-    attributes: { nmzarr_format_version: "0.1", family: SYNTHETIC_FAMILY, markers: model.markers, n_vox: n, synthetic: true },
+    attributes: { nmzarr_format_version: "0.3", family: SYNTHETIC_FAMILY, markers: model.markers, n_vox: n, synthetic: true },
     consolidated_metadata: { kind: "inline", must_understand: false, metadata: nodes },
   };
   files.push(["zarr.json", JSON.stringify(root)]);
@@ -278,6 +349,28 @@ export async function writeSyntheticStore(dir, model) {
     await writeFile(join(dir, path), content);
   }
   return dir;
+}
+
+// Each layout: file dims, file index of store voxel (i, j, k), and file affine.
+function fileLayout(model, layout) {
+  const [n0, n1, n2] = model.shape; // store order: world z, y, x
+  const layouts = {
+    ras: [[n2, n1, n0], (i, j, k) => k + n2 * (j + n1 * i), [[2, 0, 0, -12], [0, 2, 0, -14], [0, 0, 2, -12], [0, 0, 0, 1]]],
+    minc: [[n0, n1, n2], (i, j, k) => i + n0 * (j + n1 * k), [[0, 0, 2, -12], [0, 2, 0, -14], [2, 0, 0, -12], [0, 0, 0, 1]]],
+    las: [[n2, n1, n0], (i, j, k) => n2 - 1 - k + n2 * (j + n1 * i), [[-2, 0, 0, -12 + 2 * (n2 - 1)], [0, 2, 0, -14], [0, 0, 2, -12], [0, 0, 0, 1]]],
+  };
+  return layouts[layout];
+}
+
+/** Store-order values as a NIfTI on the model's grid, written in `layout`. */
+function gridNifti(model, values, layout) {
+  const [dims, fileIndex, affine] = fileLayout(model, layout);
+  const data = new Float32Array(dims[0] * dims[1] * dims[2]);
+  for (let v = 0; v < model.nVox; v++) {
+    const [i, j, k] = model.ijk.subarray(3 * v, 3 * v + 3);
+    data[fileIndex(i, j, k)] = values[v];
+  }
+  return makeNifti(dims, affine, data);
 }
 
 /**
@@ -289,25 +382,35 @@ export async function writeSyntheticStore(dir, model) {
  */
 export function syntheticMap(model, marker, seed = 11, layout = "ras") {
   const rng = random(seed);
-  const [n0, n1, n2] = model.shape; // store order: world z, y, x
   const y = new Float64Array(model.nVox);
   const p = model.params[marker];
+  const outMean = marker === "MD" ? 8e-4 : 0.45, outSd = marker === "MD" ? 1.5e-4 : 0.12;
   for (let v = 0; v < model.nVox; v++) {
-    y[v] = rng.uniform() < 0.05 ? 0 : Math.fround(p.outscaler[4 * v] + p.outscaler[4 * v + 1] * 1.5 * rng.normal());
+    const [m, s] = p.hasModel[v] ? [p.outscaler[4 * v], p.outscaler[4 * v + 1]] : [outMean, outSd];
+    y[v] = rng.uniform() < 0.05 ? 0 : Math.fround(m + s * 1.5 * rng.normal());
   }
-  // Each layout: file dims, file index of store voxel (i, j, k), and file affine.
-  const layouts = {
-    ras: [[n2, n1, n0], (i, j, k) => k + n2 * (j + n1 * i), [[2, 0, 0, -12], [0, 2, 0, -14], [0, 0, 2, -12], [0, 0, 0, 1]]],
-    minc: [[n0, n1, n2], (i, j, k) => i + n0 * (j + n1 * k), [[0, 0, 2, -12], [0, 2, 0, -14], [2, 0, 0, -12], [0, 0, 0, 1]]],
-    las: [[n2, n1, n0], (i, j, k) => n2 - 1 - k + n2 * (j + n1 * i), [[-2, 0, 0, -12 + 2 * (n2 - 1)], [0, 2, 0, -14], [0, 0, 2, -12], [0, 0, 0, 1]]],
-  };
-  const [dims, fileIndex, affine] = layouts[layout];
-  const data = new Float32Array(dims[0] * dims[1] * dims[2]);
-  for (let v = 0; v < model.nVox; v++) {
-    const [i, j, k] = model.ijk.subarray(3 * v, 3 * v + 3);
-    data[fileIndex(i, j, k)] = y[v];
+  return { bytes: gridNifti(model, y, layout), y };
+}
+
+/**
+ * The subject's tissue probability maps on the model's grid: { probCSF, probWM },
+ * each { bytes, p } with p in store voxel order (float32 values, as in the file).
+ * Most values sit inside the models' ranges; a few are 0 (log far below any
+ * range, so clamped) and a few slightly negative (no finite log: missing).
+ */
+export function syntheticTissue(model, seed = 23, layout = "ras") {
+  const rng = random(seed);
+  const out = {};
+  for (const [name, c] of [["probCSF", 1], ["probWM", 2]]) {
+    const s = COV_SCALE[c];
+    const p = new Float64Array(model.nVox);
+    for (let v = 0; v < model.nVox; v++) {
+      const u = rng.uniform();
+      p[v] = Math.fround(u < 0.03 ? 0 : u < 0.05 ? -0.01 : Math.min(1, Math.exp(s.mean + s.sd * rng.normal())));
+    }
+    out[name] = { bytes: gridNifti(model, p, layout), p };
   }
-  return { bytes: makeNifti(dims, affine, data), y };
+  return out;
 }
 
 /** Store voxel at a world position (mm) of the model's grid, or -1. */
@@ -319,7 +422,30 @@ export function storeVoxelAt(model, [x, y, z]) {
   return -1;
 }
 
-/** The store's parameters for one marker as MarkerParams (for comparing in Node). */
+/**
+ * The store's models of one marker as the store reader gives them (one block
+ * holding every voxel), for comparing in Node without reading the store.
+ */
 export function syntheticParams(model, marker) {
-  return { marker, nVox: model.nVox, nKnots: KNOTS, beLevelColumns: ["Sex=0", "Sex=1"], ...model.params[marker] };
+  const p = model.params[marker];
+  const nBe = SYNTHETIC_LEVEL_COLUMNS.length;
+  const levelTotals = new Float64Array(nBe);
+  for (let v = 0; v < model.nVox; v++) if (p.hasModel[v]) for (let c = 0; c < nBe; c++) levelTotals[c] += p.beCounts[v * nBe + c];
+  const block = { start: 0, stop: model.nVox, ...p };
+  return {
+    marker,
+    nVox: model.nVox,
+    D,
+    nHyp: 7,
+    nCov: 3,
+    nKnots: KNOTS,
+    nBe,
+    covariates: SYNTHETIC_COVARIATES,
+    batchEffectDims: BE_DIMS,
+    beLevelColumns: SYNTHETIC_LEVEL_COLUMNS,
+    levelTotals,
+    async *blocks() {
+      yield block;
+    },
+  };
 }

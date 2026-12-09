@@ -19,7 +19,6 @@
   },
   "devDependencies": {
     "@playwright/test": "1.64.0",
-    "@webgpu/types": "^0.1.60",
     "typescript": "^5.8.3",
     "vite": "^6.3.2"
   },

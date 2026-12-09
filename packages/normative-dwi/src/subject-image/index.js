@@ -127,11 +127,12 @@ export function gatherToStore(map, mapping) {
 }
 
 /**
- * A fresh NIfTI-1 header for a z-map: the map's geometry, no extensions, intent
- * NIFTI_INTENT_ZSCORE, and `description` (≤ 79 characters) in descrip. Nothing
- * else of the input (its intent, description, auxiliary file) carries over.
+ * A fresh NIfTI-1 header for an output on the map's grid: the map's geometry,
+ * no extensions, the given intent (NIFTI_INTENT_ZSCORE for a z-map, none for a
+ * mask), and `description` (≤ 79 characters) in descrip. Nothing else of the
+ * input (its intent, description, auxiliary file) carries over.
  */
-function zHeader(map, description) {
+function outputHeader(map, description, intent = NIFTI_INTENT_ZSCORE, intentName = "z-score") {
   const header = new ArrayBuffer(352);
   new Uint8Array(header).set(new Uint8Array(map.headerBytes, 0, 348));
   const view = new DataView(header);
@@ -139,7 +140,7 @@ function zHeader(map, description) {
   view.setFloat32(56, 0, little); // intent_p1..p3
   view.setFloat32(60, 0, little);
   view.setFloat32(64, 0, little);
-  view.setInt16(68, NIFTI_INTENT_ZSCORE, little);
+  view.setInt16(68, intent, little);
   view.setFloat32(108, 352, little); // vox_offset: no extensions
   const text = (offset, length, value) => {
     const bytes = new Uint8Array(header, offset, length);
@@ -148,7 +149,7 @@ function zHeader(map, description) {
   };
   text(148, 80, description); // descrip
   text(228, 24, ""); // aux_file
-  text(328, 16, "z-score"); // intent_name
+  text(328, 16, intentName); // intent_name
   new Uint8Array(header, 348, 4).fill(0); // extension flag
   return header;
 }
@@ -157,12 +158,25 @@ function scatter(values, valid, mapping, map, fill, description) {
   const { nx, ny, nz } = map.header;
   const volume = new Float32Array(nx * ny * nz).fill(fill);
   for (let v = 0; v < mapping.length; v++) if (valid[v]) volume[mapping[v]] = values[v];
-  return createNiftiFromData(volume, zHeader(map, description), { dims: [nx, ny, nz], calMin: -3, calMax: 3, clampCalMax: false });
+  return createNiftiFromData(volume, outputHeader(map, description), { dims: [nx, ny, nz], calMin: -3, calMax: 3, clampCalMax: false });
 }
 
 /** The z-map on the map's own grid, 0 where not valid, as .nii.gz bytes (apps/normative-dwi/docs/adr/0002). */
 export function scatterToNifti(z, valid, mapping, map, description) {
   return gzipSync(new Uint8Array(scatter(z, valid, mapping, map, 0, description)), { level: 6 });
+}
+
+/**
+ * Which covariates were clamped into the training range at each scored voxel
+ * (covariateBit bits: Age 1, probCSF 2, probWM 4; 0 elsewhere), on the map's
+ * own grid, as uint8 .nii.gz bytes.
+ */
+export function scatterMaskToNifti(codes, valid, mapping, map, description) {
+  const { nx, ny, nz } = map.header;
+  const volume = new Uint8Array(nx * ny * nz);
+  for (let v = 0; v < mapping.length; v++) if (valid[v]) volume[mapping[v]] = codes[v];
+  const bytes = createNiftiFromData(volume, outputHeader(map, description, 0, ""), { dims: [nx, ny, nz], calMin: 0, calMax: 7 });
+  return gzipSync(new Uint8Array(bytes), { level: 6 });
 }
 
 /**

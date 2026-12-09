@@ -1,43 +1,45 @@
-// Whole-brain check on a real subject: NIfTI in → z-map NIfTI out, against
-// validation/make_reference_zmap.py. Local data only; skipped unless both
-//   NMZARR_STORE=<store>  and  NORMATIVE_E2E_DIR=<make_reference_zmap.py --out>
-// are set.
+// Tier 1: whole-brain z-maps against nm_pipeline itself. For each session
+// validation/applyukb_reference.sh scored with --mode apply against the UK
+// Biobank store, the same template-space maps (step 1's, unmasked) go
+// through scoreMap, and the z-maps must match n02's. Local data only; skipped
+// unless both
+//   NMZARR_STORE=<models_v03.zarr>  and  NORMATIVE_E2E_DIR=<applyukb_reference.sh OUT>
+// are set. NORMATIVE_E2E_SESSIONS limits the number of sessions (default 3).
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
 import test from "node:test";
 import { gunzipSync } from "fflate";
-import { MARKERS } from "../src/model.js";
 import { openModelStore } from "../src/model-store/index.js";
-import { zmapCpu } from "../src/predictor/kernel.js";
-import { gatherToStore, gridMapping, loadSubjectMap, scatterToNifti } from "../src/subject-image/index.js";
+import { scoreMap, tissueOnGrid } from "../src/score.js";
+import { loadSubjectMap } from "../src/subject-image/index.js";
 import { folderDirectory } from "../src/node.js";
+import { referenceSessions } from "./reference-sessions.js";
 
 const STORE = process.env.NMZARR_STORE;
 const DIR = process.env.NORMATIVE_E2E_DIR;
 const skip = STORE && DIR ? false : "set NMZARR_STORE and NORMATIVE_E2E_DIR";
+const sessions = skip ? [] : referenceSessions(DIR).slice(0, Number(process.env.NORMATIVE_E2E_SESSIONS ?? 3));
 
-for (const marker of MARKERS) {
-  test(`${marker}: whole-brain z-map matches the reference`, { skip, timeout: 300000 }, async (t) => {
-    const input = join(DIR, `input_${marker}.nii.gz`);
-    if (!existsSync(input)) return t.skip(`no ${input}`);
-    const { age, sex } = JSON.parse(readFileSync(join(DIR, "reference.json"), "utf8"));
+test("reference sessions are present", { skip }, () => {
+  assert.ok(sessions.length > 0, `no finished session in ${DIR}`);
+});
+
+for (const session of sessions) {
+  test(`${session.id} ${session.tp}: z-maps match nm_pipeline apply-ukb`, { timeout: 900000 }, async (t) => {
     const store = await openModelStore({ kind: "directory", handle: folderDirectory(STORE) });
-    const params = await store.loadMarker(marker);
-    const map = await loadSubjectMap(`input_${marker}.nii.gz`, readFileSync(input));
-    const mapping = gridMapping(map, store.grid);
-    const { z, valid } = zmapCpu(params, { age, sex }, gatherToStore(map, mapping));
-    const out = await loadSubjectMap("out", gunzipSync(scatterToNifti(z, valid, mapping, map, `normative z (${marker})`)));
-    const ref = await loadSubjectMap("ref", readFileSync(join(DIR, `reference_${marker}.nii.gz`)));
-    assert.equal(out.data.length, ref.data.length);
-    let worst = 0, scored = 0, zeroMismatch = 0;
-    for (let i = 0; i < ref.data.length; i++) {
-      if ((ref.data[i] === 0) !== (out.data[i] === 0)) zeroMismatch++;
-      if (ref.data[i] !== 0) scored++;
-      worst = Math.max(worst, Math.abs(out.data[i] - ref.data[i]) / Math.max(1, Math.abs(ref.data[i])));
+    const maps = await session.inputs();
+    const tissue = tissueOnGrid(store.grid, maps);
+    const covariates = { age: session.age, sex: session.sex };
+    for (const marker of session.markers) {
+      await t.test(marker, async () => {
+        const result = await scoreMap({ store, map: maps[marker], marker, covariates, tissue, fieldOfView: maps.FA });
+        assert.deepEqual(result.levels, { Sex: session.sex === "female" ? "0" : "1", Scanner: "cheadle", Sequence: "UKB" });
+        const got = await loadSubjectMap("out", gunzipSync(result.nifti));
+        const { worst, mismatched, scored } = await session.compare(marker, got);
+        assert.equal(mismatched, 0, `${marker}: voxels scored by one side only`);
+        assert.ok(scored > 200000, `${marker}: only ${scored} voxels scored`);
+        // The reference and our output are both float32 files.
+        assert.ok(worst < 1e-5, `${marker}: max relative |Δz| ${worst}`);
+      });
     }
-    assert.equal(zeroMismatch, 0);
-    assert.ok(scored > 200000, `only ${scored} voxels scored`);
-    assert.ok(worst < 1e-6, `max relative |Δz| ${worst}`);
   });
 }

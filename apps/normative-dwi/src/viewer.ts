@@ -49,7 +49,7 @@ export interface ZViewer {
 }
 
 export function createZViewer(canvasId: string, onLocation: (text: string) => void): ZViewer {
-  // WebGL2: slices of one small volume need nothing more, and WebGPU stays free for the predictor.
+  // WebGL2: slices of one small volume need nothing more.
   const nv = new NiiVue({ backend: "webgl2", isDragDropEnabled: false, backgroundColor: [0, 0, 0, 1] });
   let attached = false;
   let readout: ((mm: number[]) => string) | null = null;

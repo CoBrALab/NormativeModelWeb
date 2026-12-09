@@ -9,9 +9,9 @@ index 000000000..4466552be
 +"@neurodesk/normative-dwi": minor
 +---
 +
-+New app: Normative DWI scores one person's DTI and NODDI maps (FA, MD, ICVF, ISOVF, OD) against voxelwise normative models of the UK Biobank population and writes a z-score map for each, entirely in the browser. It reads PCNtoolkit warped Bayesian linear regression models from an nmzarr (Zarr v3) model store chosen by URL or local folder, checks that each map sits on the UK Biobank 2 mm template grid, and scores with a float64 CPU kernel that reproduces PCNtoolkit to better than 1e-6, or with WebGPU in float32 (within 1e-3, falling back to the CPU). Outputs are NIfTI z-score images on the input grid. The viewer can draw a z-map over an optional T1 or FLAIR background, with opacity rising with |z|.
++New app: Normative DWI scores one person's DTI and NODDI maps (FA, MD, ICVF, ISOVF, OD) against voxelwise normative models of the UK Biobank population and writes a z-score map for each, entirely in the browser. It reads PCNtoolkit warped Bayesian linear regression models from an nmzarr (format 0.3) model store chosen by URL or local folder; their covariates are age and the person's CSF and white-matter probabilities. It checks that each map sits on the UK Biobank 2 mm template grid and scores with a float64 CPU kernel, as nm_pipeline's apply mode scores a site it has never seen, so site effects are not removed. Outputs are NIfTI z-score images on the input grid, with a mask of the covariates clamped to the training range. The viewer can draw a z-map over an optional T1 or FLAIR background, with opacity rising with |z|.
 +
-+`@neurodesk/normative-dwi` holds the store reader, the float64 kernel and the image I/O the app scores with, and a command line that runs them on a local model store folder: `normative-dwi --store STORE --age 72 --sex female FA.nii.gz MD.nii.gz` writes the same `<MARKER>_zscore.nii.gz` files as the app's CPU path, and `normative-dwi self-check` scores a generated store. It has no release yet; one follows the public model store.
++`@neurodesk/normative-dwi` holds the store reader, the float64 kernel and the image I/O the app scores with, and a command line that runs them on a local model store folder: `normative-dwi --store STORE --age 72 --sex female --prob-csf probCSF.nii.gz --prob-wm probWM.nii.gz FA.nii.gz MD.nii.gz` writes the same files as the app, and `normative-dwi self-check` scores a generated store. It has no release yet; one follows the public model store.
 diff --git a/docs/architecture/offline-executables.md b/docs/architecture/offline-executables.md
 index 5e01dce1f..12ab387d7 100644
 --- a/docs/architecture/offline-executables.md
@@ -20,7 +20,7 @@ index 5e01dce1f..12ab387d7 100644
  | `mri2vid` | Volume-to-video conversion | `packages/mri2vid/bin/mri2vid.js` runs the app's readers, series selection and frame pipeline from `packages/mri2vid`, draws frames into buffers and encodes VP9 with libvpx (libav.js WebAssembly) into the app's muxers; `exes/node-cli` packages it for Linux x64, Windows x64 and macOS arm64. Its release check holds frame count, size, timing and key frames to the recorded Chromium videos. WebM frame PSNR compares with both recorded browser frames and rendered source; MP4 frame PSNR compares with rendered source. Windowing, rotation and stretching remain web-only; MP4 is VP9, not H.264. |
  | `reproin` | ReproIn DICOM to BIDS conversion | `reproinx` (rordenlab/reproin-rs) runs the app's Rust post-pass with native dcm2niix; reproin-rs builds and releases it. `packages/reproin/release.json` pins its release assets (`tag`, sha256, bytes), which Standalone links; `apps/reproin/validation/cli-check.mjs` compares its output with the web app's ZIP. The macOS binaries are unsigned (the instructions clear the quarantine flag); signing and notarization in reproin-rs remain a follow-up. |
  | `surfannotate` | No default batch equivalent | Manual surface ROI drawing and vertex selection. Excluded from this rollout. |
-+| `normative-dwi` | Voxelwise normative z-maps for DTI/NODDI maps | `packages/normative-dwi/bin/normative-dwi.js` runs the app's store reader, float64 kernel and image I/O from `packages/normative-dwi` on a local model store folder (`--store`) and writes the app's CPU z-maps. There is no `release.json` yet: the UK Biobank-derived store is not cleared for redistribution, so an archive could ship no models and `download-models` would have nothing to fetch. |
++| `normative-dwi` | Voxelwise normative z-maps for DTI/NODDI maps | `packages/normative-dwi/bin/normative-dwi.js` runs the app's store reader, float64 kernel and image I/O from `packages/normative-dwi` on a local model store folder (`--store`) and writes the app's z-maps. There is no `release.json` yet: the UK Biobank-derived store is not cleared for redistribution, so an archive could ship no models and `download-models` would have nothing to fetch. |
  | `zarro` | No default batch equivalent | Interactive OME-Zarr exploration. Conversion or extraction would be a separately scoped command. |
  | `dicomview` | No default batch equivalent | Interactive DICOM browsing. Its batch steps already ship as command lines: dcm2niix for conversion and dicompare for protocol summaries and checks. |
  | `pipeline-builder` | No default batch equivalent | Writes NeuroFlow workflows rather than processing images. `neuroflow-mcp` validates and runs exported workflows from the command line. |
@@ -35,7 +35,7 @@ index 1d8badff7..4854e2f3a 100644
 +
 +  normative-dwi:
 +    about:
-+      - A normative model describes how a brain measure varies across a healthy population. This app scores one person's diffusion microstructure maps (FA and MD from DTI; ICVF, ISOVF and OD from NODDI) against voxelwise normative models fitted on UK Biobank, and writes a z-score map for each. The maps must already be registered to the UK Biobank 2 mm template and harmonised to UK Biobank. The models are warped Bayesian linear regressions of age, with sex as a batch effect, fitted with PCNtoolkit.
++      - A normative model describes how a brain measure varies across a healthy population. This app scores one person's diffusion microstructure maps (FA and MD from DTI; ICVF, ISOVF and OD from NODDI) against voxelwise normative models fitted on UK Biobank, and writes a z-score map for each. The maps must already be registered to the UK Biobank 2 mm template, and the person's SynthSeg CSF and white-matter probability maps on that grid are required too. The models are warped Bayesian linear regressions of age and tissue probability, with sex, scanner and sequence as batch effects, fitted with PCNtoolkit. A person is scored at the most common UK Biobank scanner and sequence, so site effects are not removed.
 +    packages:
 +      - { name: zarrita, url: https://github.com/manzt/zarrita.js, role: model store reader (Zarr v3) }
 +      - { name: fflate, url: https://github.com/101arrowz/fflate, role: NIfTI compression }
@@ -65,10 +65,10 @@ index 1d8badff7..4854e2f3a 100644
 +        title: Image processing and quality control for the first 10,000 brain imaging datasets from UK Biobank
 +        reference: "Alfaro-Almagro F, Jenkinson M, Bangerter NK, et al. Image processing and Quality Control for the first 10,000 brain imaging datasets from UK Biobank. NeuroImage. 2018;166:400-424."
 +        doi: 10.1016/j.neuroimage.2017.10.034
-+      - group: Harmonisation
-+        title: Harmonization of multi-site diffusion tensor imaging data
-+        reference: "Fortin JP, Parker D, Tunç B, et al. Harmonization of multi-site diffusion tensor imaging data. NeuroImage. 2017;161:149-170."
-+        doi: 10.1016/j.neuroimage.2017.08.047
++      - group: Tissue probabilities
++        title: "SynthSeg: segmentation of brain MRI scans of any contrast and resolution without retraining"
++        reference: "Billot B, Greve DN, Puonti O, et al. SynthSeg: Segmentation of brain MRI scans of any contrast and resolution without retraining. Medical Image Analysis. 2023;86:102789."
++        doi: 10.1016/j.media.2023.102789
 +      - group: Visualization
 +        title: NiiVue
 +        reference: "NiiVue Contributors. NiiVue: a WebGL2 medical image viewer [Computer software]."
@@ -91,9 +91,9 @@ index 3beb11bb5..e077e31d2 100644
 +    anatomy: [brain]
 +    modalities: [mri]
 +    inputs: [nifti]
-+    hardware: webgpu-optional
++    hardware: cpu
 +    legacy_domain: null
-+    runtime: vite-webgpu
++    runtime: vite-wasm
 +    model_manifest: null
 +    asset_manifest_schema: null
 +    source: neurodesk/webapps@local
@@ -184,7 +184,7 @@ index fb78849e5..7330b2b6e 100644
    edgereg: ['afni.nimh.nih.gov', '10.1016/j.jneumeth.2016.03.001', 'github.com/niivue/niivue'],
    ants: ['10.1038/s41598-021-87564-6', '10.1016/j.neuroimage.2010.09.025', '10.1016/j.neuroimage.2026.122074', '10.1016/j.jneumeth.2016.03.001'],
    'carotid-flow': ['10.5281/zenodo.18712355', '10.1177/00359157740676P113', '10.1016/j.jneumeth.2016.03.001', 'github.com/niivue/niivue'],
-+  'normative-dwi': ['10.1016/j.neuroimage.2021.118715', '10.1038/s41596-022-00696-5', '10.1093/biomet/asp053', '10.1016/j.neuroimage.2012.03.072', '10.1038/nn.4393', '10.1016/j.neuroimage.2017.10.034', '10.1016/j.neuroimage.2017.08.047', 'github.com/niivue/niivue'],
++  'normative-dwi': ['10.1016/j.neuroimage.2021.118715', '10.1038/s41596-022-00696-5', '10.1093/biomet/asp053', '10.1016/j.neuroimage.2012.03.072', '10.1038/nn.4393', '10.1016/j.neuroimage.2017.10.034', '10.1016/j.media.2023.102789', 'github.com/niivue/niivue'],
    vesselcharter: ['10.1006/cgip.1994.1042', '10.4086/toc.2012.v008a019', '10.1145/218380.218473', '10.1109/TMI.2003.816964', '10.1073/pnas.12.3.207', '10.52294/001c.123217', '10.7554/eLife.71186', '10.1016/j.crmeth.2022.100189', '10.7717/peerj.4312', 'github.com/niivue/niivue'],
    disconnectome: ['10.1038/s41467-022-32595-4', 'github.com/neurolabusc/nii2tvx', 'github.com/niivue/niivue'],
    lcmodel: ['10.1002/mrm.1910300604', '10.1007/s10334-004-0037-9', '10.1002/nbm.895', '10.1002/nbm.1128', '10.1088/0957-0233/20/10/104035', '10.1002/mrm.1910140104', '10.1016/0022-2364(87)90023-0', '10.1016/0022-2364(92)90254-6', '10.1002/mrm.26091', '10.1002/mrm.25094', '10.1002/mp.12375', '10.1002/(SICI)1099-1492(199810)11:6<266::AID-NBM530>3.0.CO;2-J', '10.1002/nbm.4618', '10.1002/mrm.24391', '10.1002/mrm.20901', '10.1002/jmri.24903', '10.1016/j.jneumeth.2020.108827', '10.1016/j.neuroimage.2026.122074', '10.1002/mrm.29418', '10.1038/jcbfm.2014.233', '10.1002/mrm.30001', '10.1002/nbm.4309', '10.1002/mrm.25568', '10.1002/(SICI)1522-2586(199904)9:4<531::AID-JMRI4>3.0.CO;2-L', '10.1002/mrm.21897', '10.1016/j.neuroimage.2014.11.017', '10.1002/jmri.23817', '10.1002/mrm.21122', '10.1002/mrm.10112', '10.1016/j.jneumeth.2016.03.001'],

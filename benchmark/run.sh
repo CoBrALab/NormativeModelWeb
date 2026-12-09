@@ -15,6 +15,9 @@
 # WORK and RESULTS may be relative to the current directory. Models are rebuilt when the sizes change,
 # and the store when the models are newer than it. Delete WORK to start from scratch.
 set -euo pipefail
+# Historical (README.md): stop before building ~6 GB of models for a step that cannot run.
+echo "Error: this benchmark measured the nmzarr 0.1 path and has not been ported to 0.3; see benchmark/README.md" >&2
+exit 1
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(dirname "${HERE}")"
 PCN13_PYTHON=${PCN13_PYTHON:-${HERE}/.venv-pcn13/bin/python}

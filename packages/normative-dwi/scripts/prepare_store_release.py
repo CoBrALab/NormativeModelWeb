@@ -10,7 +10,7 @@ and set DEFAULT_STORE_URL in apps/normative-dwi/src/config.ts to the same URL.
 The store derives from UK Biobank data: publish only once
 redistribution is cleared.
 
-Usage (reference env: /scratch/parent41/voxel_nm/.venv_pcnGabe):
+Usage (any Python with zarr 3, such as nm_pipeline's step-4 environment):
   python -I packages/normative-dwi/scripts/prepare_store_release.py --store STORE --out OUT [--base-url URL]
 """
 
@@ -59,8 +59,9 @@ def main():
         "store": {
             "family": attrs["family"],
             "nmzarr_format_version": attrs["nmzarr_format_version"],
-            "mask_sha256": attrs["mask_sha256"],
-            "source_ptk_version": attrs["source_ptk_version"],
+            # 0.1 stores recorded the mask's hash; 0.3 stores do not.
+            "mask_sha256": attrs.get("mask_sha256"),
+            "source_ptk_version": attrs.get("source_ptk_version"),
         },
         "assets": assets,
     }

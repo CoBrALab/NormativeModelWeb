@@ -2,12 +2,12 @@
   "schemaVersion": 2,
   "app": "normative-dwi",
   "title": "Normative DWI",
-  "description": "Voxelwise normative z-score maps for DTI and NODDI maps in UK Biobank 2 mm space, against PCNtoolkit models of the UK Biobank population.",
+  "description": "Voxelwise normative z-score maps for DTI and NODDI maps in UK Biobank 2 mm space, against nm_pipeline's models of the UK Biobank population (covariates: age, CSF and WM probability).",
   "defaultOperation": "zmap",
   "operations": {
     "zmap": {
       "title": "Normative z-maps",
-      "description": "Score each map against the voxel models for its marker (named in the file name: FA, MD, ICVF, ISOVF or OD) given the subject's age and sex.",
+      "description": "Score each map against the voxel models for its marker (named in the file name: FA, MD, ICVF, ISOVF or OD) given the subject's age, sex and CSF and WM probability maps (named probCSF and probWM). ISOVF is scored only if the FA map is given too. Scored at the store's most common scanner and sequence: site effects are not removed.",
       "mode": "batch",
       "inputs": {
         "maps": {
@@ -17,9 +17,9 @@
             "nifti"
           ],
           "space": "UKB-2mm",
-          "description": "Harmonised FA, MD, ICVF, ISOVF or OD maps on the UK Biobank 2 mm grid",
-          "minimum": 1,
-          "maximum": 5
+          "description": "FA, MD, ICVF, ISOVF or OD maps, and the probCSF and probWM maps, on the UK Biobank 2 mm grid",
+          "minimum": 3,
+          "maximum": 7
         }
       },
       "parameters": {
@@ -37,15 +37,6 @@
           ],
           "description": "Sex (required)"
         },
-        "compute": {
-          "type": "string",
-          "enum": [
-            "cpu",
-            "gpu"
-          ],
-          "default": "cpu",
-          "description": "CPU (double precision, the reference) or GPU (WebGPU, single precision; falls back to CPU)"
-        },
         "storeUrl": {
           "type": "string",
           "description": "URL of an nmzarr model store served with HTTP range requests and CORS (required until a default store is published)"
@@ -53,6 +44,12 @@
       },
       "artifacts": {
         "zmap": {
+          "type": "neuro:volume",
+          "mediaType": "application/gzip",
+          "minimum": 1,
+          "maximum": 5
+        },
+        "outside": {
           "type": "neuro:volume",
           "mediaType": "application/gzip",
           "minimum": 1,

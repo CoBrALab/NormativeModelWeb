@@ -29,9 +29,6 @@ importers:
       '@playwright/test':
         specifier: link:../../vendor/webapps/node_modules/@playwright/test
         version: link:../../vendor/webapps/node_modules/@playwright/test
-      '@webgpu/types':
-        specifier: ^0.1.60
-        version: 0.1.74
       typescript:
         specifier: ^5.8.3
         version: 5.9.3
@@ -475,9 +472,6 @@ packages:
 
   '@types/estree@1.0.9':
     resolution: {integrity: sha512-GhdPgy1el4/ImP05X05Uw4cw2/M93BCUmnEvWZNStlCzEKME4Fkk+YpoA5OiHNQmoS7Cafb8Xa3Pya8m1Qrzeg==}
-
-  '@webgpu/types@0.1.74':
-    resolution: {integrity: sha512-lgiI4hbuLcI9unnm2cL/tvCaQU45dp0xcLWJh5uB/9MBGvIA4F8XIk7nSiBeg+K4xWGYwgZKn80LmERI5CxoTA==}
 
   '@zarrita/storage@0.2.0':
     resolution: {integrity: sha512-855ZXqtnds7spnT8vNvD+MXa3QExP1m2GqShe8yt7uZXHnQLgJHgkpVwFjE1B0KDDRO0ki09hmk6OboTaIfPsQ==}
@@ -1417,8 +1411,6 @@ snapshots:
     optional: true
 
   '@types/estree@1.0.9': {}
-
-  '@webgpu/types@0.1.74': {}
 
   '@zarrita/storage@0.2.0':
     dependencies:

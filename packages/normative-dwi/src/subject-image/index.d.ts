@@ -23,6 +23,8 @@ export function voxelAtMm(header: NiftiHeader): (mm: ArrayLike<number>) => { ind
 export function gatherToStore(map: SubjectMap, mapping: Int32Array): Float64Array;
 /** The z-map on the map's own grid, 0 where not valid, as .nii.gz bytes. */
 export function scatterToNifti(z: Float64Array, valid: Uint8Array, mapping: Int32Array, map: SubjectMap, description: string): Uint8Array;
+/** A uint8 mask (e.g. out-of-range bits) on the map's own grid, 0 where not valid, as .nii.gz bytes. */
+export function scatterMaskToNifti(codes: Uint8Array, valid: Uint8Array, mapping: Int32Array, map: SubjectMap, description: string): Uint8Array;
 /** Display-only copy for the viewer, uncompressed: z saturated to ±limit, unscored voxels at `unscored`. */
 export function displayNifti(z: Float64Array, valid: Uint8Array, mapping: Int32Array, map: SubjectMap, limit: number, unscored?: number): Uint8Array;
 

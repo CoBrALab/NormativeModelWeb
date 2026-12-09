@@ -1,4 +1,4 @@
-# Installed packages of /scratch/parent41/voxel_nm/.venv_pcnGabe (Python 3.12.4), 2026-10-18.
+# Full environment of nm_pipeline env/.venv_nm (Python 3.12.12), read 2026-12-08.
 # Install: python -m pip install -r packages/normative-dwi/validation/requirements-lock.txt
 annotated-types==0.8.0
 arro3-core==0.9.0
@@ -13,7 +13,6 @@ cloudpickle==3.1.2
 comm==0.2.3
 contourpy==1.4.0
 cycler==0.12.1
-datatable==1.1.0
 debugpy==1.8.22
 donfig==0.8.1.post1
 executing==2.2.1
