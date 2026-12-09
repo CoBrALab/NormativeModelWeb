@@ -218,7 +218,7 @@ test("skipped voxels are reported, and a run that scores none fails", async () =
   const fa = join(folder, "sub-01_FA.nii");
   const base = ["--store", join(folder, "store"), "--age", "66", "--sex", "female"];
   const some = await cli([...base, ...T, "-o", join(folder, "out-notice"), fa]);
-  assert.match(some.stderr, /^FA: [\d,]+ voxels not scored: the CSF or WM probability there is negative or not a number$/m);
+  assert.match(some.stderr, /^FA: [\d,]+ voxels not scored: the CSF or WM probability there is −1e-6 or less, or not a number, so its log is undefined$/m);
 
   const blank = join(folder, "blank_probCSF.nii");
   const bytes = Uint8Array.from(tissue.probCSF.bytes);

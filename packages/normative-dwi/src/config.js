@@ -75,7 +75,7 @@ export function guessRole(fileName) {
 /** One status line per reason that left voxels with a model and a value unscored, or none. */
 export function skippedNotices(counts) {
   const notices = [];
-  if (counts.missingCovariate) notices.push(`${counts.missingCovariate.toLocaleString("en")} voxels not scored: the CSF or WM probability there is negative or not a number`);
+  if (counts.missingCovariate) notices.push(`${counts.missingCovariate.toLocaleString("en")} voxels not scored: the CSF or WM probability there is −1e-6 or less, or not a number, so its log is undefined`);
   if (counts.unknownLevel) notices.push(`${counts.unknownLevel.toLocaleString("en")} voxels not scored: their models were never trained at this sex, scanner and sequence`);
   return notices;
 }

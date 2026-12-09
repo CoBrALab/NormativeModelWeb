@@ -91,9 +91,9 @@ index 3beb11bb5..e077e31d2 100644
 +    anatomy: [brain]
 +    modalities: [mri]
 +    inputs: [nifti]
-+    hardware: webgpu-optional
++    hardware: cpu
 +    legacy_domain: null
-+    runtime: vite-webgpu
++    runtime: vite-wasm
 +    model_manifest: null
 +    asset_manifest_schema: null
 +    source: neurodesk/webapps@local

@@ -118,16 +118,18 @@ export async function openModelStore(source) {
       return array;
     };
     const arrays = await Promise.all(FIELDS.map(async (field) => ({ field, width: field.width(dims), array: await open(field.array, field.dtype, field.width(dims)) })));
-    // Blocks of BLOCK_CHUNKS inner chunks (zarrita's `chunks` is the inner
-    // chunk of a sharded array): 16,384 voxels, ~45 MB of parameters, for the
-    // UK Biobank store. Whole shards (65,536) are ~30% faster but triple the
-    // peak memory, which matters more in a browser tab.
-    const step = BLOCK_CHUNKS * arrays[0].array.chunks[0];
-
     // has_model (~300 kB for UK Biobank) is read once and kept: the level
     // totals and every block use it.
     const hasModel = await readRows(arrays[0].array, "bool", 0, nVox, options.signal);
     const streamed = arrays.filter(({ field }) => field.key !== "hasModel");
+
+    // Blocks of BLOCK_CHUNKS inner chunks (zarrita's `chunks` is the inner
+    // chunk of a sharded array): 16,384 voxels, ~45 MB of parameters, for the
+    // UK Biobank store. Whole shards (65,536) are ~30% faster but triple the
+    // peak memory, which matters more in a browser tab. The smallest row chunk
+    // of the streamed arrays sets the block, so no array is read in larger
+    // pieces than it was written.
+    const step = BLOCK_CHUNKS * Math.min(...streamed.map(({ array }) => array.chunks[0]));
 
     // Level totals for applyLevels: be_counts (~7 MB) summed over modelled voxels.
     const counts = await open("be_counts", "int32", dims.nBe);

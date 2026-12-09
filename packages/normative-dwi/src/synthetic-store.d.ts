@@ -26,7 +26,7 @@ export function makeNifti(dims: readonly number[], affine: readonly (readonly nu
 export function random(seed: number): { uniform(): number; normal(): number };
 export function syntheticModel(options?: { shape?: [number, number, number]; seed?: number; markers?: Marker[] }): SyntheticModel;
 /** Write the model as an nmzarr store folder, sharded and compressed like the real store; returns the folder. */
-export function writeSyntheticStore(dir: string, model: SyntheticModel): Promise<string>;
+export function writeSyntheticStore(dir: string, model: SyntheticModel, options?: { whole?: string[] }): Promise<string>;
 /** A map of one marker on the model's grid, written in one of three layouts, with its values in store voxel order. */
 export function syntheticMap(model: SyntheticModel, marker: Marker, seed?: number, layout?: "ras" | "minc" | "las"): { bytes: Uint8Array; y: Float64Array };
 /** probCSF and probWM maps on the model's grid (a few 0, a few slightly negative), with their values in store voxel order. */

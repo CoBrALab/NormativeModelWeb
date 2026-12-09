@@ -12,10 +12,10 @@ import { CHUNK_VOXELS, SHARD_VOXELS, SYNTHETIC_FAMILY, SYNTHETIC_LEVEL_COLUMNS, 
 
 const model = syntheticModel();
 
-async function withStore(edit, run) {
+async function withStore(edit, run, options) {
   const dir = await mkdtemp(join(tmpdir(), "nmzarr-"));
   try {
-    await writeSyntheticStore(dir, model);
+    await writeSyntheticStore(dir, model, options);
     if (edit) await edit(dir);
     return await run(dir);
   } finally {
@@ -58,6 +58,18 @@ test("a generated store opens and streams its parameters exactly, in blocks of f
       }
     }
   }));
+
+test("blocks follow the streamed arrays' chunks, not has_model's", () =>
+  withStore(null, async (dir) => {
+    const store = await openModelStore({ kind: "directory", handle: folderDirectory(dir) });
+    const marker = await store.loadMarker("ICVF");
+    const blocks = [];
+    for await (const block of marker.blocks()) blocks.push(block);
+    assert.ok(model.nVox > 4 * CHUNK_VOXELS, "the store needs more than one block");
+    assert.equal(blocks.length, Math.ceil(model.nVox / (4 * CHUNK_VOXELS)));
+    assert.deepEqual(blocks.map((b) => b.start), blocks.map((_, k) => k * 4 * CHUNK_VOXELS));
+    assert.deepEqual(blocks.at(-1).hasModel, model.params.ICVF.hasModel.subarray(blocks.at(-1).start));
+  }, { whole: ["has_model"] }));
 
 test("the generated store is sharded and compressed like the real store", () =>
   withStore(null, async (dir) => {

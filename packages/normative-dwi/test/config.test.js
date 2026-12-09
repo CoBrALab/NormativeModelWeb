@@ -60,7 +60,7 @@ test("a notice per clamped covariate, none when nothing was clamped", () => {
 test("a notice per reason voxels were left unscored", () => {
   assert.deepEqual(skippedNotices({ missingCovariate: 0, unknownLevel: 0 }), []);
   assert.deepEqual(skippedNotices({ missingCovariate: 1200, unknownLevel: 3 }), [
-    "1,200 voxels not scored: the CSF or WM probability there is negative or not a number",
+    "1,200 voxels not scored: the CSF or WM probability there is −1e-6 or less, or not a number, so its log is undefined",
     "3 voxels not scored: their models were never trained at this sex, scanner and sequence",
   ]);
 });

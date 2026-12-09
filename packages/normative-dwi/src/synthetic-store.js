@@ -296,8 +296,11 @@ const MARKER_ATTRS = {
   basis_var: { basis_name: "linear", basis_function: "LinearBasisFunction", basis_column: 0 },
 };
 
-/** Write the model as an nmzarr store folder; returns the folder. */
-export async function writeSyntheticStore(dir, model) {
+/**
+ * Write the model as an nmzarr store folder; returns the folder. The marker
+ * arrays named in `whole` are written as one zstd chunk instead of sharded.
+ */
+export async function writeSyntheticStore(dir, model, { whole = [] } = {}) {
   const { blosc, zstd } = await codecs();
   const nodes = {};
   const files = [];
@@ -332,7 +335,7 @@ export async function writeSyntheticStore(dir, model) {
       ["be_map", p.beMap, [n, nBe], "int16"],
       ["be_counts", p.beCounts, [n, nBe], "int32"],
       ["cov_ranges", p.covRanges, [n, 3, 2], "float64"],
-    ]) add(`${marker}/${name}`, await shardedArray(data, shape, dataType, blosc));
+    ]) add(`${marker}/${name}`, whole.includes(name) ? await wholeArray(data, shape, dataType, zstd) : await shardedArray(data, shape, dataType, blosc));
   }
   const root = {
     zarr_format: 3,
