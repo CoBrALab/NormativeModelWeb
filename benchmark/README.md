@@ -1,5 +1,10 @@
 # Benchmark: archives + PCNtoolkit against nmzarr + the app kernel
 
+> **Historical.** This benchmark measured the app's earlier nmzarr 0.1 path
+> (age and sex models, with the code then under `apps/normative-dwi/src/`). It
+> has not been ported to the 0.3 store and package, and no longer runs. Its
+> numbers do not describe the current app.
+
 This benchmark scores the same voxelwise normative models in two ways and
 compares speed and storage:
 

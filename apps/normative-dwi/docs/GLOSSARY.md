@@ -57,7 +57,7 @@ How many standard deviations a map's value lies from the voxel model's expectati
 _Avoid_: deviation, deviation score, centile
 
 **Z-map**:
-The image of z-scores for one map, zero wherever the voxel is not modelled, the map has no value, or a tissue probability has no finite log.
+The image of z-scores for one map, zero wherever the voxel is not modelled, the map has no value, or either tissue probability has no finite log. An ISOVF z-map is also zero wherever FA is zero (outside the diffusion field of view).
 _Avoid_: deviation map, result
 
 **Out-of-range mask**:

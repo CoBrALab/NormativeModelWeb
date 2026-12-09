@@ -4,6 +4,13 @@
 export const MARKERS = Object.freeze(["FA", "MD", "ICVF", "ISOVF", "OD"]);
 
 /**
+ * Markers scored only inside another marker's field of view: where that map is
+ * exactly 0 the marker is missing (nm_pipeline m03_build_matrices.py). ISOVF
+ * keeps small nonzero values outside the diffusion field of view.
+ */
+export const FIELD_OF_VIEW = Object.freeze({ ISOVF: "FA" });
+
+/**
  * Every covariate a voxel model may use, in the store's n_cov order. A tissue
  * probability p enters the model as log(p + LOG_OFFSET).
  */

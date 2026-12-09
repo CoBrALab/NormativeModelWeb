@@ -1,5 +1,7 @@
 export const MARKERS: readonly ["FA", "MD", "ICVF", "ISOVF", "OD"];
 export type Marker = (typeof MARKERS)[number];
+/** Markers scored only where another marker's map is not 0 (ISOVF: where FA is not 0). */
+export const FIELD_OF_VIEW: Readonly<Partial<Record<Marker, Marker>>>;
 
 /** Every covariate a voxel model may use, in the store's n_cov order. */
 export const COVARIATES: readonly ["Age", "probCSF", "probWM"];

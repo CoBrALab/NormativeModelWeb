@@ -7,7 +7,7 @@ import test from "node:test";
 import { applyLevels } from "../src/model-store/design.js";
 import { bsplineBasis, choleskyLower, createScorer, levelColumns, zmapCpu } from "../src/predictor/kernel.js";
 import { syntheticMap, syntheticModel, syntheticParams, syntheticTissue } from "../src/synthetic-store.js";
-import { caseSubject, FIXTURE_MARKERS, fixtureModel, fixturesAvailable, loadFixture, loadReference } from "./fixtures.js";
+import { caseHasTissue, caseSubject, FIXTURE_MARKERS, fixtureModel, fixturesAvailable, loadFixture, loadReference } from "./fixtures.js";
 
 const TOLERANCE = 1e-6;
 
@@ -22,7 +22,7 @@ function checkCases(doc) {
       scorer.score(model.block);
       const { z, valid, outside } = scorer.result();
       const label = `voxel ${record.voxel} ${JSON.stringify(c)}`;
-      if (c.z === null) {
+      if (c.z === null || !caseHasTissue(c)) {
         assert.equal(valid[0], 0, label);
         continue;
       }
@@ -95,6 +95,21 @@ test("a store row whose weight count disagrees with its design is refused", () =
   assert.throws(() => scorer.score(model.block), /the design has 25 weights and 4 variance weights, the store 24 and 4/);
 });
 
+test("a be_map that does not number an effect's levels one column each is refused", () => {
+  const reference = loadReference();
+  const columns = reference.family.be_level_columns;
+  const c = reference.voxels[0].cases.find((k) => k.z !== null);
+  const chosen = columns.indexOf(`Sex=${c.sex}`);
+  const other = columns.indexOf(`Sex=${c.sex === "0" ? "1" : "0"}`);
+  for (const bad of [(map) => (map[chosen] = 5), (map) => (map[chosen] = map[other])]) {
+    const record = structuredClone(reference.voxels[0]);
+    bad(record.params.be_map);
+    const model = fixtureModel(reference, [record]);
+    const scorer = createScorer(model, caseSubject(c), [c.y]);
+    assert.throws(() => scorer.score(model.block), /be_map does not number the 2 Sex levels one column each/);
+  }
+});
+
 test("Cholesky of a leading block equals Cholesky of that block alone", () => {
   // A 3×3 SPD matrix padded to 5×5 with an identity block, upper triangle row-major.
   const A = [[4, 2, 0.6], [2, 5, 1.5], [0.6, 1.5, 3]];
@@ -125,6 +140,21 @@ test("missing values and unmodelled voxels are not scored", async () => {
   assert.ok(counts.scored > 0.5 * params.nVox);
   assert.ok(counts.missingCovariate > 0, "negative probabilities are missing");
   assert.ok(counts.clamped.probCSF > 0 && counts.clamped.probWM > 0, "zero probabilities are clamped");
+});
+
+test("a tissue probability with no finite log drops the voxel even if its model does not use it", async () => {
+  const p = model.params.FA;
+  const y = syntheticMap(model, "FA").y;
+  const before = await zmapCpu(params, subject, y);
+  const v = before.valid.findIndex((valid, i) => valid && !p.covUsed[i * 3 + 1] && !p.covUsed[i * 3 + 2]);
+  assert.ok(v >= 0, "an age-only voxel");
+  for (const name of ["probCSF", "probWM"]) {
+    const probabilities = Float64Array.from(subject.tissue[name]);
+    probabilities[v] = -0.01;
+    const after = await zmapCpu(params, { ...subject, tissue: { ...subject.tissue, [name]: probabilities } }, y);
+    assert.equal(after.valid[v], 0, name);
+    assert.equal(after.counts.missingCovariate, before.counts.missingCovariate + 1, name);
+  }
 });
 
 test("a value count that does not match the store is rejected", () => {

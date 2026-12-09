@@ -3,7 +3,7 @@
 Normative DWI scores one person's diffusion microstructure maps against voxelwise normative models of the UK Biobank population and writes a z-score map for each. Everything runs in the browser: the maps are never uploaded, and the only download is the model store.
 
 - **Inputs:**
-  - FA and MD (DTI), and ICVF, ISOVF and OD (NODDI) maps, any subset, processed as in nm_pipeline and on the UK Biobank 2 mm grid (97×115×97);
+  - FA and MD (DTI), and ICVF, ISOVF and OD (NODDI) maps, any subset (ISOVF needs FA too: it is scored only where FA is not 0), processed as in nm_pipeline and on the UK Biobank 2 mm grid (97×115×97);
   - the subject's SynthSeg CSF and white-matter probability maps (`probCSF`, `probWM`) on the same grid, which are required;
   - the subject's age and sex.
 - **Models:** a model store in nmzarr format 0.3 (Zarr v3), such as nm_pipeline's `models_v03.zarr`. Each voxel and marker has a PCNtoolkit 1.4.0 (fork gdevenyi/PCNToolkit@4219457, not released) Bayesian linear regression:

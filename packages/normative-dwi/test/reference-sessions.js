@@ -49,14 +49,13 @@ function session(folder) {
     reference,
 
     /**
-     * The maps as m03 hands them to n01: float32, and ISOVF set to 0 where FA
-     * is exactly 0 (outside the DWI field of view). Returns {name: map}.
+     * Step 1's maps as float32, as m03 reads them. ISOVF is not masked here:
+     * the scoring under test does that. Returns {name: map}.
      */
     async inputs() {
       const out = {};
       for (const name of [...MARKERS, ...TISSUE_COVARIATES]) out[name] = await loadSubjectMap(input(name), readFileSync(input(name)));
       for (const map of Object.values(out)) map.data = Float64Array.from(Float32Array.from(map.data));
-      out.ISOVF.data = out.ISOVF.data.map((v, i) => (out.FA.data[i] === 0 ? 0 : v));
       return out;
     },
 

@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, rm, rmdir, writeFile } from "node:fs/promises
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { guessMarker, levelsText, outsideFileName, parseMarker, zmapFileName } from "./config.js";
-import { MARKERS, sexLevel } from "./model.js";
+import { FIELD_OF_VIEW, MARKERS, sexLevel } from "./model.js";
 import { applyLevels } from "./model-store/design.js";
 import { directoryStore } from "./model-store/directory-store.js";
 import { openModelStore } from "./model-store/index.js";
@@ -73,6 +73,10 @@ export async function scoreFiles({ store: storePath, maps, markers, tissue, cova
   if (!maps.length) throw new Error("Give at least one map");
   if (!tissue?.probCSF || !tissue?.probWM) throw new Error("Give the probCSF and probWM maps");
   const chosen = mapMarkers(maps, markers);
+  for (const { path, marker } of chosen) {
+    const needed = FIELD_OF_VIEW[marker];
+    if (needed && !chosen.some((other) => other.marker === needed)) throw new Error(`${path}: ${marker} needs the ${needed} map of the same session too: it is scored only where ${needed} is not 0`);
+  }
   const store = await openFolderStore(storePath);
   onStatus(`Model store ${store.label}: ${store.family}, ${store.markers.join(", ")}, ${store.grid.nVox} voxels`);
   const tissueMaps = {};
@@ -90,7 +94,8 @@ export async function scoreFiles({ store: storePath, maps, markers, tissue, cova
 
   const scored = [];
   for (const { path, marker, map, out, outside } of inputs) {
-    const result = await scoreMap({ store, map, marker, covariates, tissue: tissueValues, onStatus });
+    const fieldOfView = inputs.find((input) => input.marker === FIELD_OF_VIEW[marker])?.map;
+    const result = await scoreMap({ store, map, marker, covariates, tissue: tissueValues, fieldOfView, onStatus });
     onStatus(`${marker}: ${result.scored} voxels scored at ${levelsText(result.levels)}`);
     for (const notice of result.notices) onStatus(`${marker}: ${notice}`);
     scored.push({ input: path, marker, output: out, outside, scored: result.scored, levels: result.levels, counts: result.counts, nifti: result.nifti, outsideNifti: result.outsideNifti });

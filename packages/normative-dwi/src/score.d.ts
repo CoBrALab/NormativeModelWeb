@@ -2,6 +2,9 @@ import type { Covariates, Marker, ScoreCounts, TissueCovariate } from "./model.j
 import type { ModelStore } from "./model-store/index.js";
 import type { SubjectMap } from "./subject-image/index.js";
 
+/** A marker in which no voxel could be scored. */
+export class NothingScoredError extends Error {}
+
 export interface ScoredMap {
   marker: Marker;
   /** Store voxel → flat index in the map. */
@@ -15,7 +18,7 @@ export interface ScoredMap {
   counts: ScoreCounts;
   /** The batch-effect levels the subject was scored at. */
   levels: Record<string, string>;
-  /** One line per clamped covariate. */
+  /** One line per reason voxels were left unscored, then one per clamped covariate. */
   notices: string[];
   /** The z-map on the map's own grid, .nii.gz bytes. */
   nifti: Uint8Array;
@@ -28,7 +31,7 @@ export function zmapDescription(family: string, marker: Marker, covariates: Cova
 /** The probCSF and probWM maps in store voxel order; throws when one is missing or off the grid. */
 export function tissueOnGrid(grid: ModelStore["grid"], maps: Partial<Record<TissueCovariate, SubjectMap>>): Record<TissueCovariate, Float64Array>;
 
-/** Throws GridMismatchError when the map is not on the store's grid. */
+/** Throws GridMismatchError when a map is not on the store's grid, and NothingScoredError when no voxel could be scored. */
 export function scoreMap(options: {
   store: ModelStore;
   map: SubjectMap;
@@ -36,6 +39,8 @@ export function scoreMap(options: {
   covariates: Covariates;
   /** tissueOnGrid's result. */
   tissue: Record<TissueCovariate, Float64Array>;
+  /** The map FIELD_OF_VIEW names for this marker (FA for ISOVF); required for such a marker. */
+  fieldOfView?: SubjectMap;
   signal?: AbortSignal;
   onStatus?: (message: string) => void;
   /** 0–1 while the marker is scored. */

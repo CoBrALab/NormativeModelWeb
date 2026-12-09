@@ -7,7 +7,7 @@
   "operations": {
     "zmap": {
       "title": "Normative z-maps",
-      "description": "Score each map against the voxel models for its marker (named in the file name: FA, MD, ICVF, ISOVF or OD) given the subject's age, sex and CSF and WM probability maps (named probCSF and probWM). Scored at the store's most common scanner and sequence: site effects are not removed.",
+      "description": "Score each map against the voxel models for its marker (named in the file name: FA, MD, ICVF, ISOVF or OD) given the subject's age, sex and CSF and WM probability maps (named probCSF and probWM). ISOVF is scored only if the FA map is given too. Scored at the store's most common scanner and sequence: site effects are not removed.",
       "mode": "batch",
       "inputs": {
         "maps": {

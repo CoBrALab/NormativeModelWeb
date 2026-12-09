@@ -174,6 +174,62 @@ test("bad input fails before anything is written, and says why", async () => {
   }
 });
 
+test("ISOVF is scored only inside the FA map's field of view, and needs that map", async () => {
+  const all = syntheticModel();
+  const dir = join(folder, "fov");
+  await mkdir(dir);
+  await writeSyntheticStore(join(dir, "store"), all);
+  const fa = syntheticMap(all, "FA", 11, "ras");
+  const isovf = syntheticMap(all, "ISOVF", 14, "ras");
+  // FA is 0 outside the field of view: blank every third voxel of it.
+  const dataStart = fa.bytes.length - 4 * all.shape[0] * all.shape[1] * all.shape[2];
+  const view = new DataView(fa.bytes.buffer, fa.bytes.byteOffset);
+  for (let at = dataStart; at < fa.bytes.length; at += 12) view.setFloat32(at, 0, true);
+  await writeFile(join(dir, "FA.nii"), fa.bytes);
+  await writeFile(join(dir, "ISOVF.nii"), isovf.bytes);
+  const maps = syntheticTissue(all);
+  for (const name of ["probCSF", "probWM"]) await writeFile(join(dir, `${name}.nii`), maps[name].bytes);
+  const args = ["--store", join(dir, "store"), "--age", "66", "--sex", "female", "--prob-csf", join(dir, "probCSF.nii"), "--prob-wm", join(dir, "probWM.nii")];
+
+  const alone = await cli([...args, "-o", join(dir, "alone"), join(dir, "ISOVF.nii")]);
+  assert.equal(alone.code, 1);
+  assert.match(alone.stderr, /ISOVF needs the FA map of the same session too/);
+  assert.ok(!existsSync(join(dir, "alone")));
+
+  const both = await cli([...args, "-o", join(dir, "both"), join(dir, "ISOVF.nii"), join(dir, "FA.nii")]);
+  assert.equal(both.code, 0, both.stderr);
+  const z = await loadSubjectMap("z", await readFile(join(dir, "both", "ISOVF_zscore.nii.gz")));
+  const faMap = await loadSubjectMap("fa", fa.bytes);
+  const unmasked = await loadSubjectMap("isovf", isovf.bytes);
+  let masked = 0;
+  for (let i = 0; i < z.data.length; i++) {
+    if (faMap.data[i] !== 0) continue;
+    assert.equal(z.data[i], 0, `voxel ${i} is outside the field of view`);
+    if (unmasked.data[i] !== 0) masked++;
+  }
+  assert.ok(masked > 0, "some voxels had an ISOVF value to mask");
+  assert.ok(z.data.some((value) => value !== 0), "voxels inside it are scored");
+});
+
+test("skipped voxels are reported, and a run that scores none fails", async () => {
+  const fa = join(folder, "sub-01_FA.nii");
+  const base = ["--store", join(folder, "store"), "--age", "66", "--sex", "female"];
+  const some = await cli([...base, ...T, "-o", join(folder, "out-notice"), fa]);
+  assert.match(some.stderr, /^FA: [\d,]+ voxels not scored: the CSF or WM probability there is negative or not a number$/m);
+
+  const blank = join(folder, "blank_probCSF.nii");
+  const bytes = Uint8Array.from(tissue.probCSF.bytes);
+  const dataStart = bytes.length - 4 * model.shape[0] * model.shape[1] * model.shape[2];
+  const view = new DataView(bytes.buffer);
+  for (let at = dataStart; at < bytes.length; at += 4) view.setFloat32(at, Number.NaN, true);
+  await writeFile(blank, bytes);
+  const out = join(folder, "out-none");
+  const none = await cli([...base, "--prob-csf", blank, "--prob-wm", join(folder, "sub-01_probWM.nii"), "-o", out, fa]);
+  assert.equal(none.code, 1);
+  assert.match(none.stderr, /FA: no voxel could be scored \([\d,]+ voxels not scored/);
+  assert.ok(!existsSync(out), "nothing written");
+});
+
 test("help and self-check", async () => {
   for (const args of [["--help"], []]) {
     const help = await cli(args);

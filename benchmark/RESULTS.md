@@ -1,5 +1,10 @@
 # Results: nmzarr + the app kernel against archives + PCNtoolkit
 
+> **Historical.** This benchmark measured the app's earlier nmzarr 0.1 path
+> (age and sex models, with the code then under `apps/normative-dwi/src/`). It
+> has not been ported to the 0.3 store and package, and no longer runs. Its
+> numbers do not describe the current app.
+
 Measured on 2026-10-19 with [`run.sh`](README.md) on one synthetic marker the
 size of the real FA store: 241,373 modelled voxels out of 304,327 mask voxels,
 in 31 archives. The machine was a shared AMD EPYC 9655 login node, using one

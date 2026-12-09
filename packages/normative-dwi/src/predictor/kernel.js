@@ -96,8 +96,9 @@ export const BLOCK = 4096;
  * voxel uses them). `y` holds the map per store voxel.
  *
  * A voxel is scored when it is modelled, y is finite and nonzero (0 =
- * missing), every covariate it uses is finite (a probability whose log is not
- * is missing), it was trained at the subject's levels, and z is finite. Each
+ * missing), every covariate of the store is finite, used by the voxel or not
+ * (a probability whose log is not is missing; nm_pipeline drops the row), it
+ * was trained at the subject's levels, and z is finite. Each
  * covariate is clamped into the voxel's training range, never extrapolated;
  * `outside` records which, as covariateBit bits.
  */
@@ -120,6 +121,7 @@ export function createScorer(model, subject, y) {
   const valid = new Uint8Array(nVox);
   const outside = new Uint8Array(nVox);
   const counts = { scored: 0, missingCovariate: 0, unknownLevel: 0, clamped: Object.fromEntries(COVARIATES.map((c) => [c, 0])) };
+  const raw = new Float64Array(nCov);
   const xs = new Float64Array(nCov);
   const knotAt = new Int32Array(nCov);
   const phi = new Float64Array(D);
@@ -136,17 +138,22 @@ export function createScorer(model, subject, y) {
       const value = y[v];
       if (!block.hasModel[b] || value === 0 || !Number.isFinite(value)) continue;
 
+      let missing = false;
+      for (let c = 0; c < nCov; c++) {
+        raw[c] = sources[c].value(v);
+        if (!Number.isFinite(raw[c])) missing = true;
+      }
+      if (missing) {
+        counts.missingCovariate++;
+        continue;
+      }
+
       // Covariates in use: clamp, scale; remember where their knots are.
       let nUsed = 0;
       let flags = 0;
-      let missing = false;
       for (let c = 0; c < nCov; c++) {
         if (!block.covUsed[b * nCov + c]) continue;
-        let x = sources[c].value(v);
-        if (!Number.isFinite(x)) {
-          missing = true;
-          break;
-        }
+        let x = raw[c];
         const lo = block.covRanges[(b * nCov + c) * 2];
         const hi = block.covRanges[(b * nCov + c) * 2 + 1];
         if (x < lo) {
@@ -160,10 +167,6 @@ export function createScorer(model, subject, y) {
         knotAt[nUsed] = (b * nCov + c) * nKnots;
         nUsed++;
       }
-      if (missing) {
-        counts.missingCovariate++;
-        continue;
-      }
 
       // Design row Φ: the splines, the intercept, the one-hot batch blocks.
       phi.fill(0);
@@ -174,14 +177,23 @@ export function createScorer(model, subject, y) {
       let col = nUsed * nBasis;
       phi[col++] = 1;
       let known = true;
-      for (const { chosen, columns } of effects) {
+      for (const { effect, chosen, columns } of effects) {
         const k = block.beMap[b * nBe + chosen];
         if (k < 0) {
           known = false;
           break;
         }
+        let width = 0;
+        let sharing = 0;
+        for (const c of columns) {
+          const j = block.beMap[b * nBe + c];
+          if (j >= 0) width++;
+          if (j === k) sharing++;
+        }
+        // Outside its block, or shared with another level, the 1 would give a wrong z.
+        if (k >= width || sharing !== 1) throw new Error(`voxel ${v}: the store's be_map does not number the ${width} ${effect} levels one column each`);
         phi[col + k] = 1;
-        for (const c of columns) if (block.beMap[b * nBe + c] >= 0) col++;
+        col += width;
       }
       if (!known) {
         counts.unknownLevel++;
@@ -189,7 +201,7 @@ export function createScorer(model, subject, y) {
       }
       const n = col;
       const nVar = block.nVarWeights[b];
-      if (n !== block.nWeights[b] || nVar !== nUsed + 1) {
+      if (n > D || n !== block.nWeights[b] || nVar !== nUsed + 1) {
         throw new Error(`voxel ${v}: the design has ${n} weights and ${nUsed + 1} variance weights, the store ${block.nWeights[b]} and ${nVar}`);
       }
 

@@ -8,7 +8,7 @@ import { openModelStore } from "../src/model-store/index.js";
 import { applyLevels } from "../src/model-store/design.js";
 import { directoryStore } from "../src/model-store/directory-store.js";
 import { createScorer } from "../src/predictor/kernel.js";
-import { caseSubject, FIXTURE_MARKERS, fixturesAvailable, loadFixture } from "./fixtures.js";
+import { caseHasTissue, caseSubject, FIXTURE_MARKERS, fixturesAvailable, loadFixture } from "./fixtures.js";
 import { folderDirectory } from "../src/node.js";
 
 const notFound = () => Object.assign(new Error("not found"), { name: "NotFoundError" });
@@ -51,7 +51,7 @@ for (const marker of FIXTURE_MARKERS) {
         const b = v - block.start;
         assert.equal(block.hasModel[b], 1);
         assert.deepEqual([...block.m.subarray(b * model.D, (b + 1) * model.D)], record.params.m);
-        for (const c of record.cases.filter((k) => k.z !== null)) {
+        for (const c of record.cases.filter((k) => k.z !== null && caseHasTissue(k))) {
           const y = new Float64Array(model.nVox);
           y[v] = c.y;
           const subject = caseSubject(c);

@@ -29,8 +29,8 @@ normative-dwi --store models_v03.zarr --age 72 --sex female \
 ```
 
 - **Store:** `--store` takes a local nmzarr 0.3 store folder, such as nm_pipeline's `models_v03.zarr`. There is no default: the UK Biobank-derived store is not cleared for redistribution.
-- **Maps:** the inputs are FA, MD, ICVF, ISOVF or OD maps, in any subset, on the UK Biobank 2 mm grid. The marker comes from the file name (`FA`, `MD`, `ICVF`/`NDI`, `ISOVF`/`FWF`/`FISO` or `OD`/`ODI` as a separate word). For any other name, give it with `--marker FILE=MARKER`, which takes the same names and aliases.
-- **Tissue maps:** `--prob-csf` and `--prob-wm` are required. They are the subject's SynthSeg CSF and white-matter probabilities on the same grid, which the models use as covariates (as log(p + 10⁻⁶)).
+- **Maps:** the inputs are FA, MD, ICVF, ISOVF or OD maps, in any subset, on the UK Biobank 2 mm grid. ISOVF needs the FA map in the same run: as in nm_pipeline, it is scored only where FA is not 0. The marker comes from the file name (`FA`, `MD`, `ICVF`/`NDI`, `ISOVF`/`FWF`/`FISO` or `OD`/`ODI` as a separate word). For any other name, give it with `--marker FILE=MARKER`, which takes the same names and aliases.
+- **Tissue maps:** `--prob-csf` and `--prob-wm` are required. They are the subject's SynthSeg CSF and white-matter probabilities on the same grid, which the models use as covariates (as log(p + 10⁻⁶)). A voxel where either one is negative or not a number is not scored, whether or not its model uses it.
 - **Site:** the subject is scored as nm_pipeline's `--mode apply` scores a site the store does not know: at their sex and at the store's most common scanner and sequence (for the UK Biobank models, Scanner=cheadle and Sequence=UKB). Site effects are **not** removed.
 - **Never extrapolated:** an age or tissue probability outside a voxel's training range is scored at the range's nearest end. A warning says how many voxels this affected.
 - **Output:** in the output folder (`-o`, by default the current folder), on the map's own grid:
@@ -38,9 +38,9 @@ normative-dwi --store models_v03.zarr --age 72 --sex female \
   - `<MARKER>_outside_range.nii.gz`: a uint8 mask of the covariates that were clamped at each voxel (1 age, 2 CSF, 4 WM, summed).
 
   An existing file is never overwritten: the write itself refuses one (`wx`), even one that appears during the run.
-- **Checks:** every input is checked before any is scored: the covariates, the tissue maps, each map's marker, the store's markers and each map's grid. The z-maps are held until every map is scored, so a map that fails later (for example, a marker fitted with another design) stops the run with nothing written. If a write fails, the z-maps this run already wrote are removed.
+- **Checks:** every input is checked before any is scored: the covariates, the tissue maps, each map's marker, the store's markers and each map's grid. The z-maps are held until every map is scored, so a map that fails later (for example, a marker fitted with another design) stops the run with nothing written. If a write fails, the z-maps this run already wrote are removed. A map in which no voxel can be scored is a failure.
 - **Exit status:** 0 on success, 1 when the inputs or the scoring fail, 2 on a usage error (a missing or repeated option, an age not written as decimal digits, no tissue maps, no map).
-- **Messages:** progress, the levels each marker was scored at and the clamping warnings go to standard error. The paths of the written files go to standard output.
+- **Messages:** progress, the levels each marker was scored at and the warnings (voxels left unscored, covariates clamped) go to standard error. The z-map paths go to standard output; each out-of-range mask is written next to its z-map and not listed.
 - **Speed:** it runs on one CPU core. One marker over the whole brain takes about 4 s, with about 420 MB peak memory: the store is read in blocks of 16,384 voxels.
 
 `normative-dwi self-check` writes a generated store and map to a temporary folder, scores them, and checks the z-map against the kernel.

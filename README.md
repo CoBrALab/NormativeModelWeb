@@ -1,6 +1,6 @@
 # NormativeModelWeb
 
-This repository develops **Normative DWI** ([`apps/normative-dwi`](apps/normative-dwi/README.md)), a browser-only [Neurodesk webapp](https://github.com/neurodesk/webapps) that scores DTI/NODDI maps against the voxelwise normative models trained in [nm_pipeline](../nm_pipeline) (nmzarr 0.3, scored as its `--mode apply` does), and its package and command line ([`packages/normative-dwi`](packages/normative-dwi/README.md)). Both are laid out exactly as they will sit in `neurodesk/webapps`, and this repository adds what they need to build and test against the real upstream code.
+This repository develops **Normative DWI** ([`apps/normative-dwi`](apps/normative-dwi/README.md)), a browser-only [Neurodesk webapp](https://github.com/neurodesk/webapps) that scores DTI/NODDI maps against the voxelwise normative models trained in [nm_pipeline](https://github.com/parent41/nm_pipeline) (nmzarr 0.3, scored as its `--mode apply` does), and its package and command line ([`packages/normative-dwi`](packages/normative-dwi/README.md)). Both are laid out exactly as they will sit in `neurodesk/webapps`, and this repository adds what they need to build and test against the real upstream code.
 
 ## Layout
 
@@ -13,7 +13,7 @@ This repository develops **Normative DWI** ([`apps/normative-dwi`](apps/normativ
 | `tools/link-upstream.sh` | Development wiring: installs the submodule, applies the patch, symlinks the app and package into it, installs this workspace |
 | `tools/export-upstream.sh` | Makes an upstream-ready tree (see Upstreaming) |
 | `tools/build-pages.sh` | Builds `apps/normative-dwi/dist` for GitHub Pages (`/NormativeModelWeb/`). Not exported upstream |
-| `benchmark/` | Speed and storage of the app's path (nmzarr store + kernel) against the training archives scored by PCNtoolkit, on synthetic models ([results](benchmark/RESULTS.md)). Not exported upstream |
+| `benchmark/` | Speed and storage of the app's path (nmzarr store + kernel) against the training archives scored by PCNtoolkit, on synthetic models ([results](benchmark/RESULTS.md)). Historical: it measured the 0.1 store and no longer runs. Not exported upstream |
 
 `scripts`, `site`, `test-utils` and `eslint.config.js` are symlinks into `vendor/webapps`, so the app's `../../…` paths resolve as they will upstream. The shared components package is a member of this workspace, so the app and package depend on it with `workspace:*`, and the app depends on the package the same way. `@playwright/test` is linked to the submodule's copy, so upstream's test helpers and the app's specs load a single Playwright.
 

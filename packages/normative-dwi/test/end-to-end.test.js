@@ -1,6 +1,6 @@
 // Tier 1: whole-brain z-maps against nm_pipeline itself. For each session
 // validation/applyukb_reference.sh scored with --mode apply against the UK
-// Biobank store, the same UKB-space maps (as m03 hands them to n01) go
+// Biobank store, the same UKB-space maps (step 1's, unmasked) go
 // through scoreMap, and the z-maps must match n02's. Local data only; skipped
 // unless both
 //   NMZARR_STORE=<models_v03.zarr>  and  NORMATIVE_E2E_DIR=<applyukb_reference.sh OUT>
@@ -31,7 +31,7 @@ for (const session of sessions) {
     const covariates = { age: session.age, sex: session.sex };
     for (const marker of session.markers) {
       await t.test(marker, async () => {
-        const result = await scoreMap({ store, map: maps[marker], marker, covariates, tissue });
+        const result = await scoreMap({ store, map: maps[marker], marker, covariates, tissue, fieldOfView: maps.FA });
         assert.deepEqual(result.levels, { Sex: session.sex === "female" ? "0" : "1", Scanner: "cheadle", Sequence: "UKB" });
         const got = await loadSubjectMap("out", gunzipSync(result.nifti));
         const { worst, mismatched, scored } = await session.compare(marker, got);

@@ -49,13 +49,24 @@ export const zmapFileName = (marker) => `${marker}_zscore.nii.gz`;
 /** Output file name for a marker's out-of-range mask. */
 export const outsideFileName = (marker) => `${marker}_outside_range.nii.gz`;
 
-const TISSUE_TOKENS = { PROBCSF: "probCSF", CSF: "probCSF", PROBWM: "probWM", WM: "probWM" };
+const TISSUE_TOKENS = { PROBCSF: "probCSF", PROBWM: "probWM" };
+/** Tissue words that name a probability map only in a BIDS *_probseg name: alone they may be a mask. */
+const PROBSEG_TOKENS = { CSF: "probCSF", WM: "probWM" };
 
-/** The tissue probability a file name names (probCSF or probWM, e.g. maps_UKB_probCSF.nii.gz), or null. */
+/** The tissue probability a file name names (probCSF or probWM, as in maps_UKB_probCSF.nii.gz or label-CSF_probseg.nii.gz), or null. */
 export function guessTissue(fileName) {
   const tokens = fileName.replace(/\.nii(\.gz)?$/i, "").toUpperCase().split(/[^A-Z0-9]+/);
-  const found = new Set(tokens.map((t) => TISSUE_TOKENS[t]).filter(Boolean));
+  const names = tokens.includes("PROBSEG") ? { ...TISSUE_TOKENS, ...PROBSEG_TOKENS } : TISSUE_TOKENS;
+  const found = new Set(tokens.map((t) => names[t]).filter(Boolean));
   return found.size === 1 ? [...found][0] : null;
+}
+
+/** One status line per reason that left voxels with a model and a value unscored, or none. */
+export function skippedNotices(counts) {
+  const notices = [];
+  if (counts.missingCovariate) notices.push(`${counts.missingCovariate.toLocaleString("en")} voxels not scored: the CSF or WM probability there is negative or not a number`);
+  if (counts.unknownLevel) notices.push(`${counts.unknownLevel.toLocaleString("en")} voxels not scored: their models were never trained at this sex, scanner and sequence`);
+  return notices;
 }
 
 /** One status line per covariate that was clamped into the training range somewhere, or none. */

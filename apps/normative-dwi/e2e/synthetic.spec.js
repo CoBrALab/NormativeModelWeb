@@ -187,6 +187,39 @@ test("a map on the wrong grid is skipped and named; the others are still scored"
   await expect(zmapDownloads(page)).toHaveCount(2 * markers.length);
 });
 
+test("ISOVF without the FA map is skipped and named; with it, it is scored", async ({ page }, testInfo) => {
+  const path = testInfo.outputPath("sub-01_ISOVF.nii");
+  await writeFile(path, syntheticMap(model, "ISOVF", 8).bytes);
+  await prepare(page);
+  // MD and ISOVF with no FA.
+  await page.locator("#mapList select").first().selectOption("");
+  await page.locator("#imageInput").setInputFiles(path);
+  await runToEnd(page);
+  await expect(page.locator("#statusText")).toContainText("skipped ISOVF");
+  await expect(page.locator("#technicalLog")).toContainText("ISOVF needs the FA map of the same session");
+  await expect(zmapDownloads(page)).toHaveCount(2 * 2);
+  await page.locator("#mapList select").first().selectOption("FA");
+  await page.locator("#runButton").click();
+  await expect(page.locator("#statusText")).toContainText("4 z-map(s) ready");
+  await expect(zmapDownloads(page)).toHaveCount(2 * 4);
+});
+
+test("a map with nothing to score is skipped and named; the others are still scored", async ({ page }, testInfo) => {
+  const empty = syntheticMap(model, "ICVF", 9).bytes;
+  const view = new DataView(empty.buffer, empty.byteOffset);
+  const [n0, n1, n2] = model.shape;
+  for (let at = empty.length - 4 * n0 * n1 * n2; at < empty.length; at += 4) view.setFloat32(at, 0, true);
+  const path = testInfo.outputPath("sub-01_ICVF.nii");
+  await writeFile(path, empty);
+  await prepare(page);
+  await page.locator("#imageInput").setInputFiles(path);
+  await runToEnd(page);
+  await expect(page.locator("#statusText")).toContainText(`${markers.length} z-map(s) ready`);
+  await expect(page.locator("#statusText")).toContainText("skipped ICVF");
+  await expect(page.locator("#technicalLog")).toContainText("ICVF: no voxel could be scored");
+  await expect(zmapDownloads(page)).toHaveCount(2 * markers.length);
+});
+
 test("a newer map of a marker replaces the older one", async ({ page }, testInfo) => {
   await prepare(page);
   const again = testInfo.outputPath("sub-02_FA.nii");

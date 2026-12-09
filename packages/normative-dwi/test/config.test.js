@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { clampingNotices, guessMarker, guessTissue, levelsText, outsideFileName, parseCovariates, parseMarker, zmapFileName } from "../src/config.js";
+import { clampingNotices, guessMarker, guessTissue, levelsText, outsideFileName, parseCovariates, parseMarker, skippedNotices, zmapFileName } from "../src/config.js";
 
 test("markers are recognised from common file names", () => {
   for (const [name, marker] of [
@@ -33,7 +33,7 @@ test("tissue probability maps are recognised from common file names", () => {
     ["sub-01_label-CSF_probseg.nii.gz", "probCSF"],
     ["sub-01_label-WM_probseg.nii.gz", "probWM"],
   ]) assert.equal(guessTissue(name), tissue, name);
-  for (const name of ["maps_UKB_dti_FA.nii.gz", "csf_and_wm.nii.gz", "probGM.nii.gz"]) assert.equal(guessTissue(name), null, name);
+  for (const name of ["maps_UKB_dti_FA.nii.gz", "csf_and_wm.nii.gz", "probGM.nii.gz", "sub_WM_mask.nii.gz", "CSF.nii.gz", "sub-01_label-WM_mask.nii.gz"]) assert.equal(guessTissue(name), null, name);
   // A marker map is never taken for a tissue map, nor the reverse.
   assert.equal(guessMarker("maps_UKB_probCSF.nii.gz"), null);
 });
@@ -46,6 +46,14 @@ test("a notice per clamped covariate, none when nothing was clamped", () => {
     "WM probability outside the training range at 12 voxels; scored at the range's nearest end",
   ]);
   assert.deepEqual(clampingNotices({ age: 60 }, { clamped: { ...none, probCSF: 3 } }), ["CSF probability outside the training range at 3 voxels; scored at the range's nearest end"]);
+});
+
+test("a notice per reason voxels were left unscored", () => {
+  assert.deepEqual(skippedNotices({ missingCovariate: 0, unknownLevel: 0 }), []);
+  assert.deepEqual(skippedNotices({ missingCovariate: 1200, unknownLevel: 3 }), [
+    "1,200 voxels not scored: the CSF or WM probability there is negative or not a number",
+    "3 voxels not scored: their models were never trained at this sex, scanner and sequence",
+  ]);
 });
 
 test("levels as text", () => {

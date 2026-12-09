@@ -17,6 +17,7 @@ import {
 import { downloadFile } from "@neurodesk/webapp-components/file-io/download";
 import { registerAppAutomation } from "@neurodesk/webapp-components/automation";
 import {
+  FIELD_OF_VIEW,
   MARKERS,
   TISSUE_COVARIATES,
   displayNifti,
@@ -27,6 +28,7 @@ import {
   guessTissue,
   isMarker,
   levelsText,
+  NothingScoredError,
   outsideFileName,
   loadSubjectMap,
   openModelStore,
@@ -466,38 +468,67 @@ async function run(cov: Covariates, signal: AbortSignal): Promise<RunResult> {
     tissueMaps[name] = input.map;
   }
   const tissue = tissueOnGrid(modelStore.grid, tissueMaps);
-  const usable = chosen.filter((i) => !i.problem && modelStore.markers.includes(i.role));
-  const skipped = chosen.filter((i) => !usable.includes(i));
-  for (const input of skipped) log.log(input.problem ?? `${input.file.name}: the store has no ${input.role} models`, "warning");
-  if (!usable.length) throw new Error(skipped[0]?.problem ?? "No map can be scored against this store");
+  // ISOVF is scored only inside the field of view its session's FA map marks.
+  const fieldOfView = (marker: Marker) => chosen.find((i) => i.role === FIELD_OF_VIEW[marker] && !i.problem)?.map;
+  const whyNot = (input: InputMap & { role: Marker }): string | undefined => {
+    if (input.problem) return input.problem;
+    if (!modelStore.markers.includes(input.role)) return `the store has no ${input.role} models`;
+    const needed = FIELD_OF_VIEW[input.role];
+    if (needed && !fieldOfView(input.role)) return `${input.role} needs the ${needed} map of the same session: load it too`;
+    return undefined;
+  };
+  const usable = chosen.filter((i) => !whyNot(i));
+  // Skipped maps with their reasons: not scoreable up front, or nothing could be scored in them.
+  const skipped: { input: InputMap & { role: Marker }; reason: string }[] = chosen.flatMap((input) => {
+    const reason = whyNot(input);
+    return reason ? [{ input, reason }] : [];
+  });
+  for (const { input, reason } of skipped) log.log(`${input.file.name}: ${reason}`, "warning");
+  if (!usable.length) throw new Error(`${skipped[0].input.file.name}: ${skipped[0].reason}`);
 
   resetOutputs();
   const produced: Record<string, ZmapOutput> = {};
   const producedMasks: Record<string, MaskOutput> = {};
-  const notices: string[] = [];
+  let anyClamped = false;
+  let anyUnscored = false;
   const levels: Record<string, Record<string, string>> = {};
   const clamped: Record<string, Record<string, number>> = {};
+  const unscored: Record<string, { missingCovariate: number; unknownLevel: number }> = {};
+  const done: (InputMap & { role: Marker })[] = [];
   const started = performance.now();
   for (const [k, input] of usable.entries()) {
     const marker = input.role;
     const share = (f: number) => (k + f) / usable.length;
-    const result = await scoreMap({
-      store: modelStore,
-      map: input.map,
-      marker,
-      covariates: cov,
-      tissue,
-      signal,
-      onStatus: (message) => status(message),
-      onLoadProgress: (f) => progress.setProgress(share(f)),
-    });
+    let result: Awaited<ReturnType<typeof scoreMap>>;
+    try {
+      result = await scoreMap({
+        store: modelStore,
+        map: input.map,
+        marker,
+        covariates: cov,
+        tissue,
+        fieldOfView: fieldOfView(marker),
+        signal,
+        onStatus: (message) => status(message),
+        onLoadProgress: (f) => progress.setProgress(share(f)),
+      });
+    } catch (error) {
+      // One map with nothing to score must not discard the others; cancellation and real errors still stop the run.
+      if (!(error instanceof NothingScoredError)) throw error;
+      log.log(error.message, "warning");
+      skipped.push({ input, reason: error.message });
+      progress.setProgress(share(1));
+      continue;
+    }
+    done.push(input);
     const { z, valid, mapping, scored, nifti } = result;
     levels[marker] = result.levels;
     clamped[marker] = result.counts.clamped;
-    for (const notice of result.notices) {
-      notices.push(`${marker}: ${notice}`);
-      log.log(`${marker}: ${notice}`, "warning");
-    }
+    const { missingCovariate, unknownLevel } = result.counts;
+    unscored[marker] = { missingCovariate, unknownLevel };
+    anyUnscored ||= missingCovariate + unknownLevel > 0;
+    anyClamped ||= Object.values(result.counts.clamped).some((n) => n > 0);
+    for (const notice of result.notices) log.log(`${marker}: ${notice}`, "warning");
     const name = zmapFileName(marker);
     const { nx, ny, nz } = input.map.header;
     const values = new Float32Array(nx * ny * nz).fill(Number.NaN);
@@ -520,15 +551,17 @@ async function run(cov: Covariates, signal: AbortSignal): Promise<RunResult> {
   }
   outputs = produced;
   masks = producedMasks;
-  const order = usable.map((i) => i.role);
+  if (!done.length) throw new Error(skipped.at(-1)!.reason);
+  const order = done.map((i) => i.role);
   renderResults(order);
   ($("outputSection") as HTMLDetailsElement).open = true;
   await showOutput(order[0]);
   const seconds = ((performance.now() - started) / 1000).toFixed(1);
-  progress.end(`${usable.length} z-map(s) ready in ${seconds} s`);
-  const skippedNote = skipped.length ? ` · skipped ${skipped.map((i) => i.role).join(", ")} (see log)` : "";
-  const clampNote = notices.length ? " · some covariates were outside the training range and clamped (see log and the out-of-range masks)" : "";
-  status(`${usable.length} z-map(s) ready · ${seconds} s${clampNote}${skippedNote}`, skipped.length > 0);
+  progress.end(`${done.length} z-map(s) ready in ${seconds} s`);
+  const skippedNote = skipped.length ? ` · skipped ${skipped.map(({ input }) => input.role).join(", ")} (see log)` : "";
+  const clampNote = anyClamped ? " · some covariates were outside the training range and clamped (see log and the out-of-range masks)" : "";
+  const unscoredNote = anyUnscored ? " · some voxels could not be scored (see log)" : "";
+  status(`${done.length} z-map(s) ready · ${seconds} s${unscoredNote}${clampNote}${skippedNote}`, skipped.length > 0);
   return {
     artifacts: [
       ...Object.values(outputs).map((o) => ({ role: "zmap", file: o.file })),
@@ -544,7 +577,8 @@ async function run(cov: Covariates, signal: AbortSignal): Promise<RunResult> {
       // Site effects are not removed: scored at the store's own most common scanner and sequence.
       levels,
       clamped,
-      skipped: skipped.map((i) => ({ file: i.file.name, marker: i.role, reason: i.problem ?? "no models in store" })),
+      unscored,
+      skipped: skipped.map(({ input, reason }) => ({ file: input.file.name, marker: input.role, reason })),
     },
   };
 }
