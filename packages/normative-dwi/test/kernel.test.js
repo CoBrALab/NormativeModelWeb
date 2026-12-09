@@ -72,6 +72,7 @@ test("apply levels: the subject's sex, and each other effect's most common level
   const columns = ["Scanner=cheadle", "Scanner=newcastle", "Scanner=reading", "Sequence=UKB", "Sex=0", "Sex=1"];
   assert.deepEqual(applyLevels(columns, [900, 50, 900, 1, 0, 0], "1"), { Sex: "1", Scanner: "cheadle", Sequence: "UKB" });
   assert.deepEqual(applyLevels(columns, [10, 50, 20, 1, 0, 0], "0"), { Sex: "0", Scanner: "newcastle", Sequence: "UKB" });
+  assert.throws(() => applyLevels(["Scanner=", ...columns.slice(1)], [10, 50, 20, 1, 0, 0], "0"), /level column Scanner= is not effect=level/);
 });
 
 test("a voxel trained without the subject's level is not scored", () => {
