@@ -12,6 +12,7 @@ This repository develops **Normative DWI** ([`apps/normative-dwi`](apps/normativ
 | `upstream/registry.patch` | Everything the app changes upstream outside `apps/normative-dwi` and `packages/normative-dwi`: registry entries, citations, test lists, the command-line exception, e2e test data, changeset |
 | `tools/link-upstream.sh` | Development wiring: installs the submodule, applies the patch, symlinks the app and package into it, installs this workspace |
 | `tools/export-upstream.sh` | Makes an upstream-ready tree (see Upstreaming) |
+| `tools/build-pages.sh` | Builds `apps/normative-dwi/dist` for GitHub Pages (`/NormativeModelWeb/`). Not exported upstream |
 | `benchmark/` | Speed and storage of the app's path (nmzarr store + kernel) against the training archives scored by PCNtoolkit, on synthetic models ([results](benchmark/RESULTS.md)). Not exported upstream |
 
 `scripts`, `site`, `test-utils` and `eslint.config.js` are symlinks into `vendor/webapps`, so the app's `../../…` paths resolve as they will upstream. The shared components package is a member of this workspace, so the app and package depend on it with `workspace:*`, and the app depends on the package the same way. `@playwright/test` is linked to the submodule's copy, so upstream's test helpers and the app's specs load a single Playwright.
@@ -62,6 +63,18 @@ The store's redistribution terms are still open. Once publication is cleared:
 2. Upload its output to the `neurodeskorg/webapps` Hugging Face dataset.
 3. Rerun it with `--base-url` set to the pinned resolve URL.
 4. Set `DEFAULT_STORE_URL` in `apps/normative-dwi/src/config.ts`, and `model_manifest` in the registry patch.
+
+## GitHub Pages
+
+`.github/workflows/deploy-pages.yml` builds and deploys `apps/normative-dwi` to `https://cobralab.github.io/NormativeModelWeb/` on pushes to `main` (and manual runs). Enable **Settings → Pages → Build and deployment → Source: GitHub Actions** once on the repository.
+
+To build the same bundle locally:
+
+```bash
+bash tools/build-pages.sh
+```
+
+`build-pages.sh` runs `WEBAPPS_BASE_PATH=/NormativeModelWeb/ pnpm --filter normative-dwi build`, adds `.nojekyll`, disables Neurodesk's GA4 script for the self-hosted copy, and rewrites the shell's "More Apps" and source links. The upstream theme script already bundles `coi-serviceworker.js` into `dist/`, so cross-origin isolation works on GitHub Pages without custom server headers. Because the site is served over HTTPS, model stores work from a local folder, `http://127.0.0.1` (`serve-store.mjs`), or any HTTPS host that supports CORS and HTTP Range (including suffix ranges).
 
 ## Upstreaming
 
