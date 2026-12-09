@@ -160,6 +160,7 @@ test("bad input fails before anything is written, and says why", async () => {
     [1, ["--store", join(folder, "nowhere"), "--age", "66", "--sex", "female", ...T, fa], /not a folder/],
     [1, ["--store", folder, "--age", "66", "--sex", "female", ...T, fa], /is not a readable model store/],
     [1, ["--store", store, "--age", "66", "--sex", "female", ...T, join(folder, "subject.nii")], /names no single marker; add --marker subject\.nii=/],
+    [1, ["--store", store, "--age", "66", "--sex", "female", ...T, join(folder, "sub-01_space-FA_label-WM_probseg.nii")], /names no single marker; add --marker sub-01_space-FA_label-WM_probseg\.nii=/],
     [1, ["--store", store, "--age", "66", "--sex", "female", ...T, "--marker", "subject.nii=XY", join(folder, "subject.nii")], /XY is not a marker/],
     [1, ["--store", store, "--age", "66", "--sex", "female", ...T, "--marker", "other.nii=FA", fa], /--marker other\.nii: no such map/],
     [1, ["--store", store, "--age", "66", "--sex", "female", ...T, fa, offGrid], /Two maps for FA/],
@@ -181,10 +182,11 @@ test("ISOVF is scored only inside the FA map's field of view, and needs that map
   await writeSyntheticStore(join(dir, "store"), all);
   const fa = syntheticMap(all, "FA", 11, "ras");
   const isovf = syntheticMap(all, "ISOVF", 14, "ras");
-  // FA is 0 outside the field of view: blank every third voxel of it.
+  // FA is 0 or not a number outside the field of view: blank every third
+  // voxel of it, alternately.
   const dataStart = fa.bytes.length - 4 * all.shape[0] * all.shape[1] * all.shape[2];
   const view = new DataView(fa.bytes.buffer, fa.bytes.byteOffset);
-  for (let at = dataStart; at < fa.bytes.length; at += 12) view.setFloat32(at, 0, true);
+  for (let at = dataStart, k = 0; at < fa.bytes.length; at += 12, k++) view.setFloat32(at, k % 2 ? Number.NaN : 0, true);
   await writeFile(join(dir, "FA.nii"), fa.bytes);
   await writeFile(join(dir, "ISOVF.nii"), isovf.bytes);
   const maps = syntheticTissue(all);
@@ -201,13 +203,14 @@ test("ISOVF is scored only inside the FA map's field of view, and needs that map
   const z = await loadSubjectMap("z", await readFile(join(dir, "both", "ISOVF_zscore.nii.gz")));
   const faMap = await loadSubjectMap("fa", fa.bytes);
   const unmasked = await loadSubjectMap("isovf", isovf.bytes);
-  let masked = 0;
+  const masked = { zero: 0, nan: 0 };
   for (let i = 0; i < z.data.length; i++) {
-    if (faMap.data[i] !== 0) continue;
+    const inside = faMap.data[i];
+    if (inside !== 0 && Number.isFinite(inside)) continue;
     assert.equal(z.data[i], 0, `voxel ${i} is outside the field of view`);
-    if (unmasked.data[i] !== 0) masked++;
+    if (unmasked.data[i] !== 0) masked[inside === 0 ? "zero" : "nan"]++;
   }
-  assert.ok(masked > 0, "some voxels had an ISOVF value to mask");
+  assert.ok(masked.zero > 0 && masked.nan > 0, `ISOVF values masked where FA is 0 and where it is not a number: ${JSON.stringify(masked)}`);
   assert.ok(z.data.some((value) => value !== 0), "voxels inside it are scored");
 });
 
@@ -251,7 +254,7 @@ test("whole brain through the command line matches nm_pipeline's apply-ukb z-map
   assert.ok(session, `no finished session in ${DIR}`);
   const out = join(folder, "out-real");
   const inputs = await session.writeInputs(join(folder, "real-inputs"));
-  const result = await cli(["--store", STORE, "--age", session.ageText, "--sex", session.sex, "--prob-csf", inputs.probCSF, "--prob-wm", inputs.probWM, "-o", out, ...session.markers.map((marker) => inputs[marker])]);
+  const result = await cli(["--store", STORE, "--age", session.ageText, "--sex", session.sex, "--prob-csf", inputs.probCSF, "--prob-wm", inputs.probWM, "-o", out, ...session.scored.map((marker) => inputs[marker])]);
   assert.equal(result.code, 0, result.stderr);
   for (const marker of session.markers) {
     const got = await loadSubjectMap("out", await readFile(join(out, `${marker}_zscore.nii.gz`)));

@@ -50,15 +50,26 @@ export const zmapFileName = (marker) => `${marker}_zscore.nii.gz`;
 export const outsideFileName = (marker) => `${marker}_outside_range.nii.gz`;
 
 const TISSUE_TOKENS = { PROBCSF: "probCSF", PROBWM: "probWM" };
-/** Tissue words that name a probability map only in a BIDS *_probseg name: alone they may be a mask. */
+/** Tissue words that name a probability map only in a BIDS *_probseg name (the suffix): alone they may be a mask. */
 const PROBSEG_TOKENS = { CSF: "probCSF", WM: "probWM" };
 
 /** The tissue probability a file name names (probCSF or probWM, as in maps_UKB_probCSF.nii.gz or label-CSF_probseg.nii.gz), or null. */
 export function guessTissue(fileName) {
   const tokens = fileName.replace(/\.nii(\.gz)?$/i, "").toUpperCase().split(/[^A-Z0-9]+/);
-  const names = tokens.includes("PROBSEG") ? { ...TISSUE_TOKENS, ...PROBSEG_TOKENS } : TISSUE_TOKENS;
+  const names = tokens.filter(Boolean).at(-1) === "PROBSEG" ? { ...TISSUE_TOKENS, ...PROBSEG_TOKENS } : TISSUE_TOKENS;
   const found = new Set(tokens.map((t) => names[t]).filter(Boolean));
   return found.size === 1 ? [...found][0] : null;
+}
+
+/**
+ * What a file name says a map is: a marker, a tissue probability, or null
+ * when it names neither, or both (space-FA_label-WM_probseg), for the user
+ * to choose.
+ */
+export function guessRole(fileName) {
+  const marker = guessMarker(fileName);
+  const tissue = guessTissue(fileName);
+  return marker && tissue ? null : (marker ?? tissue);
 }
 
 /** One status line per reason that left voxels with a model and a value unscored, or none. */

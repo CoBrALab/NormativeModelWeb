@@ -4,6 +4,7 @@
 // committed) when they exist.
 import assert from "node:assert/strict";
 import test from "node:test";
+import { covariateBit } from "../src/model.js";
 import { applyLevels } from "../src/model-store/design.js";
 import { bsplineBasis, choleskyLower, createScorer, levelColumns, zmapCpu } from "../src/predictor/kernel.js";
 import { syntheticMap, syntheticModel, syntheticParams, syntheticTissue } from "../src/synthetic-store.js";
@@ -27,7 +28,7 @@ function checkCases(doc) {
         continue;
       }
       assert.equal(valid[0], 1, label);
-      const bits = c.clamped.reduce((sum, name) => sum | (1 << ["Age", "probCSF", "probWM"].indexOf(name)), 0);
+      const bits = c.clamped.reduce((sum, name) => sum | covariateBit(name), 0);
       assert.equal(outside[0], bits, label);
       worst = Math.max(worst, Math.abs(z[0] - c.z));
       cases++;
@@ -110,6 +111,32 @@ test("a be_map that does not number an effect's levels one column each is refuse
   }
 });
 
+test("a be_map whose other levels of an effect collide or leave its block is refused", () => {
+  const reference = loadReference();
+  const columns = reference.family.be_level_columns;
+  const record0 = reference.voxels.find((r) => columns.filter((col, k) => col.startsWith("Scanner=") && r.params.be_map[k] >= 0).length === 3);
+  assert.ok(record0, "a voxel trained at three scanners");
+  const c = record0.cases.find((k) => k.z !== null);
+  const scanners = columns.flatMap((col, k) => (col.startsWith("Scanner=") ? [k] : []));
+  const others = scanners.filter((k) => k !== columns.indexOf(`Scanner=${c.scanner}`));
+  for (const bad of [(map) => (map[others[0]] = map[others[1]]), (map) => (map[others[0]] = 3)]) {
+    const record = structuredClone(record0);
+    bad(record.params.be_map);
+    const model = fixtureModel(reference, [record]);
+    const scorer = createScorer(model, caseSubject(c), [c.y]);
+    assert.throws(() => scorer.score(model.block), /be_map does not number the 3 Scanner levels one column each/);
+  }
+});
+
+test("a store too small for the kernel's arrays is refused", () => {
+  const reference = loadReference();
+  const c = reference.voxels[0].cases[0];
+  for (const [sizes, message] of [[{ nKnots: 7 }, /n_knots is 7, expected at least 8/], [{ nHyp: 6 }, /n_hyp is 6, expected at least 7 for 3 covariates/]]) {
+    const model = { ...fixtureModel(reference, [reference.voxels[0]]), ...sizes };
+    assert.throws(() => createScorer(model, caseSubject(c), [c.y]), message);
+  }
+});
+
 test("Cholesky of a leading block equals Cholesky of that block alone", () => {
   // A 3×3 SPD matrix padded to 5×5 with an identity block, upper triangle row-major.
   const A = [[4, 2, 0.6], [2, 5, 1.5], [0.6, 1.5, 3]];
@@ -132,11 +159,17 @@ const subject = { age: 63, levels: applyLevels(params.beLevelColumns, params.lev
 
 test("missing values and unmodelled voxels are not scored", async () => {
   const y = syntheticMap(model, "FA").y;
+  // Values that are not numbers, at modelled voxels the map otherwise scores.
+  const modelled = [...y.keys()].filter((v) => model.params.FA.hasModel[v] && y[v] !== 0);
+  y[modelled[0]] = Number.NaN;
+  y[modelled[1]] = Number.POSITIVE_INFINITY;
+  y[modelled[2]] = Number.NEGATIVE_INFINITY;
   const { z, valid, counts } = await zmapCpu(params, subject, y);
   for (let v = 0; v < params.nVox; v++) {
-    if (!params.block?.hasModel && (!model.params.FA.hasModel[v] || y[v] === 0)) assert.equal(valid[v], 0);
+    if (!model.params.FA.hasModel[v] || y[v] === 0 || !Number.isFinite(y[v])) assert.equal(valid[v], 0);
     if (!valid[v]) assert.equal(z[v], 0);
   }
+  for (const v of modelled.slice(0, 3)) assert.equal(valid[v], 0, `y = ${y[v]}`);
   assert.ok(counts.scored > 0.5 * params.nVox);
   assert.ok(counts.missingCovariate > 0, "negative probabilities are missing");
   assert.ok(counts.clamped.probCSF > 0 && counts.clamped.probWM > 0, "zero probabilities are clamped");

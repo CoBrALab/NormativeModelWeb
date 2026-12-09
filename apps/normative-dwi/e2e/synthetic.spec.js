@@ -92,8 +92,8 @@ async function runToEnd(page) {
   }, null, { timeout: 120000 });
 }
 
-/** The result list's Download buttons for the z-maps (each is followed by its out-of-range mask). */
-const zmapDownloads = (page) => page.locator("#resultList").getByRole("button", { name: "Download", exact: true });
+/** The result list's Download buttons: each z-map's, then its out-of-range mask's. */
+const downloadButtons = (page) => page.locator("#resultList").getByRole("button", { name: "Download", exact: true });
 
 test("z-maps and out-of-range masks match the float64 kernel on a generated store", async ({ page }) => {
   await prepare(page);
@@ -104,7 +104,7 @@ test("z-maps and out-of-range masks match the float64 kernel on a generated stor
   expect(log).toMatch(/FA: \d+ voxels scored at Sex=0, Scanner=cheadle, Sequence=UKB/);
   expect(log).toMatch(/probability outside the training range/);
 
-  const rows = zmapDownloads(page);
+  const rows = downloadButtons(page);
   await expect(rows).toHaveCount(2 * markers.length);
   for (let k = 0; k < 2 * markers.length; k++) {
     const pending = page.waitForEvent("download");
@@ -167,7 +167,7 @@ test("a local store folder works like a store URL", async ({ page }) => {
   await runToEnd(page);
   await expect(page.locator("#statusText")).not.toHaveClass(/error/);
   const pending = page.waitForEvent("download");
-  await zmapDownloads(page).first().click();
+  await downloadButtons(page).first().click();
   const { data } = await readZmap(await pending);
   const expected = await expectedVolume("FA");
   expect(data.every((value, i) => value === expected[i])).toBe(true);
@@ -184,7 +184,7 @@ test("a map on the wrong grid is skipped and named; the others are still scored"
   await runToEnd(page);
   await expect(page.locator("#statusText")).toContainText("skipped ICVF");
   await expect(page.locator("#mapList")).toContainText("its origin is off the template's voxel centres");
-  await expect(zmapDownloads(page)).toHaveCount(2 * markers.length);
+  await expect(downloadButtons(page)).toHaveCount(2 * markers.length);
 });
 
 test("ISOVF without the FA map is skipped and named; with it, it is scored", async ({ page }, testInfo) => {
@@ -197,11 +197,11 @@ test("ISOVF without the FA map is skipped and named; with it, it is scored", asy
   await runToEnd(page);
   await expect(page.locator("#statusText")).toContainText("skipped ISOVF");
   await expect(page.locator("#technicalLog")).toContainText("ISOVF needs the FA map of the same session");
-  await expect(zmapDownloads(page)).toHaveCount(2 * 2);
+  await expect(downloadButtons(page)).toHaveCount(2 * 2);
   await page.locator("#mapList select").first().selectOption("FA");
   await page.locator("#runButton").click();
   await expect(page.locator("#statusText")).toContainText("4 z-map(s) ready");
-  await expect(zmapDownloads(page)).toHaveCount(2 * 4);
+  await expect(downloadButtons(page)).toHaveCount(2 * 4);
 });
 
 test("a map with nothing to score is skipped and named; the others are still scored", async ({ page }, testInfo) => {
@@ -217,7 +217,17 @@ test("a map with nothing to score is skipped and named; the others are still sco
   await expect(page.locator("#statusText")).toContainText(`${markers.length} z-map(s) ready`);
   await expect(page.locator("#statusText")).toContainText("skipped ICVF");
   await expect(page.locator("#technicalLog")).toContainText("ICVF: no voxel could be scored");
-  await expect(zmapDownloads(page)).toHaveCount(2 * markers.length);
+  await expect(downloadButtons(page)).toHaveCount(2 * markers.length);
+});
+
+test("a file name that names both a marker and a tissue map is left for the user to choose", async ({ page }, testInfo) => {
+  await page.goto("./");
+  const path = testInfo.outputPath("sub-01_space-FA_label-WM_probseg.nii");
+  await writeFile(path, tissue.probWM.bytes);
+  await page.locator("#imageInput").setInputFiles(path);
+  await expect(page.locator("#mapList select")).toHaveCount(1);
+  await expect(page.locator("#mapList select")).toHaveValue("");
+  await expect(page.locator("#statusText")).toContainText("choose what 1 map(s) are");
 });
 
 test("a newer map of a marker replaces the older one", async ({ page }, testInfo) => {
@@ -427,7 +437,7 @@ test("the ±|z| box sets where the colour saturates, for display only", async ({
   await page.locator("#resultList").getByRole("button", { name: "View", exact: true }).nth(2).click();
   await expect(page.locator("#statusText")).toContainText("colour saturates at |z| = 1");
   const pending = page.waitForEvent("download");
-  await zmapDownloads(page).first().click();
+  await downloadButtons(page).first().click();
   const download = await pending;
   const { data } = await readZmap(download);
   const expected = await expectedVolume(download.suggestedFilename().replace("_zscore.nii.gz", ""));

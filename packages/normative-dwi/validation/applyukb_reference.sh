@@ -9,7 +9,7 @@
 # to the store's most common levels (relabel_unknown_batch), as the browser
 # does.
 #
-# For every session listed (id, timepoint), from step 1's UKB-space maps in
+# For every session listed (id, timepoint), from step 1's template-space maps in
 # NM_RESULTS/<id>/<timepoint>/anat/maps_ukb_space, it writes
 #   OUT/<id>_<timepoint>/matrices/   one-row matrices (m03_build_matrices.py)
 #   OUT/<id>_<timepoint>/session/    symlinks to the inputs; n02 writes
@@ -29,7 +29,7 @@ set -euo pipefail
 
 sessions=${1:?sessions TSV}
 out=${2:?output folder}
-n_jobs=${3:-$(( $(nproc) - 2 ))}
+n_jobs=${3:-$(( $(nproc) > 3 ? $(nproc) - 2 : 1 ))}
 NM=${NM_PIPELINE:-$(cd "$(dirname "$0")/../../../.." && pwd)/nm_pipeline}
 STORE=${NM_STORE:-/scratch/parent41/voxel_nm/Analyses/norm_models_BLR_synthseg/results/models_v03.zarr}
 NM_RESULTS=${NM_RESULTS:-${NM}/data/results/adni}
@@ -41,7 +41,9 @@ nm_setup_env
 nm_activate_venv dwi  # what nm_2_matrices.sh runs m03 with
 mkdir -p "${out}"
 
-tail -n +1 "${sessions}" | while IFS=$'\t' read -r id tp age sex _; do
+# Read from fd 3 so the pipeline's commands cannot take the list's stdin, and
+# "|| [[ -n ... ]]" keeps a last line that has no newline.
+while IFS=$'\t' read -r -u 3 id tp age sex _ || [[ -n "${id}" ]]; do
   [[ "${id}" == "id" || -z "${id}" ]] && continue
   dir="${out}/${id}_${tp}"
   done_marker="${dir}/session/maps_deviations/nm_zscore_OD_UKB.nii.gz"
@@ -74,4 +76,4 @@ tail -n +1 "${sessions}" | while IFS=$'\t' read -r id tp age sex _; do
   "${NM}/bin/nm_4_normative.sh" --demographics "${dir}/demographics.tsv" --mode apply \
     --models "${STORE}" --matrices "${dir}" --results "${dir}/results" \
     --manifest "${dir}/manifest.tsv" --space ukb --n-jobs "${n_jobs}" "${marker_args[@]}"
-done
+done 3< "${sessions}"

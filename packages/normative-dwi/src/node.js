@@ -4,8 +4,8 @@ import { existsSync, openAsBlob, statSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, rmdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { guessMarker, levelsText, outsideFileName, parseMarker, zmapFileName } from "./config.js";
-import { FIELD_OF_VIEW, MARKERS, sexLevel } from "./model.js";
+import { guessRole, isMarker, levelsText, outsideFileName, parseMarker, zmapFileName } from "./config.js";
+import { FIELD_OF_VIEW, MARKERS, sexLevel, TISSUE_COVARIATES } from "./model.js";
 import { applyLevels } from "./model-store/design.js";
 import { directoryStore } from "./model-store/directory-store.js";
 import { openModelStore } from "./model-store/index.js";
@@ -41,13 +41,15 @@ export async function openFolderStore(path) {
 
 /**
  * The marker of each map: from `markers` (keyed by the path as given, or its
- * file name; a marker or one of its aliases, as in file names), else from the file name.
+ * file name; a marker or one of its aliases, as in file names), else from the
+ * file name, which must name one marker and no tissue probability.
  */
 export function mapMarkers(maps, markers = {}) {
   const chosen = maps.map((path) => {
     const named = markers[path] ?? markers[basename(path)];
     if (named !== undefined && !parseMarker(named)) throw new Error(`${path}: ${named} is not a marker (${MARKERS.join(", ")}, or NDI, FWF, FISO, ODI)`);
-    const marker = named !== undefined ? parseMarker(named) : guessMarker(basename(path));
+    const guessed = named === undefined ? guessRole(basename(path)) : null;
+    const marker = named !== undefined ? parseMarker(named) : guessed && isMarker(guessed) ? guessed : null;
     if (!marker) throw new Error(`${path}: the file name names no single marker; add --marker ${basename(path)}=<${MARKERS.join("|")}>`);
     return { path, marker };
   });
@@ -80,7 +82,7 @@ export async function scoreFiles({ store: storePath, maps, markers, tissue, cova
   const store = await openFolderStore(storePath);
   onStatus(`Model store ${store.label}: ${store.family}, ${store.markers.join(", ")}, ${store.grid.nVox} voxels`);
   const tissueMaps = {};
-  for (const [name, path] of Object.entries(tissue)) tissueMaps[name] = await loadSubjectMap(basename(path), await readFile(path));
+  for (const name of TISSUE_COVARIATES) tissueMaps[name] = await loadSubjectMap(basename(tissue[name]), await readFile(tissue[name]));
   const tissueValues = tissueOnGrid(store.grid, tissueMaps);
   const inputs = [];
   for (const { path, marker } of chosen) {

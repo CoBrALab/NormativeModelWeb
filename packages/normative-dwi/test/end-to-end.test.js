@@ -1,6 +1,6 @@
 // Tier 1: whole-brain z-maps against nm_pipeline itself. For each session
 // validation/applyukb_reference.sh scored with --mode apply against the UK
-// Biobank store, the same UKB-space maps (step 1's, unmasked) go
+// Biobank store, the same template-space maps (step 1's, unmasked) go
 // through scoreMap, and the z-maps must match n02's. Local data only; skipped
 // unless both
 //   NMZARR_STORE=<models_v03.zarr>  and  NORMATIVE_E2E_DIR=<applyukb_reference.sh OUT>

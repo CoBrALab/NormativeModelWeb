@@ -6,7 +6,9 @@ export const MARKERS = Object.freeze(["FA", "MD", "ICVF", "ISOVF", "OD"]);
 /**
  * Markers scored only inside another marker's field of view: where that map is
  * exactly 0 the marker is missing (nm_pipeline m03_build_matrices.py). ISOVF
- * keeps small nonzero values outside the diffusion field of view.
+ * keeps small nonzero values outside the diffusion field of view. A value that
+ * is not a number counts as missing too, as in any map; m03 would keep it,
+ * but step 1's maps have none.
  */
 export const FIELD_OF_VIEW = Object.freeze({ ISOVF: "FA" });
 

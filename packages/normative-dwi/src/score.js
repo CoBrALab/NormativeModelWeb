@@ -35,7 +35,8 @@ export function tissueOnGrid(grid, maps) {
  * their sex and, for every other batch effect, at the level nm_pipeline's
  * --mode apply would use for a site the store does not know (applyLevels).
  * A marker in FIELD_OF_VIEW (ISOVF) also needs `fieldOfView`, the named map of
- * the same session (FA), and is missing where that map is 0.
+ * the same session (FA), and is missing where that map is 0 or not a
+ * number, as the kernel treats a map's own missing values.
  * Throws GridMismatchError when a map is not on the store's grid, and
  * NothingScoredError when no voxel could be scored.
  */
@@ -46,7 +47,7 @@ export async function scoreMap({ store, map, marker, covariates, tissue, fieldOf
   if (needed) {
     if (!fieldOfView) throw new Error(`${marker} needs the ${needed} map of the same session: it is scored only where ${needed} is not 0`);
     const inside = gatherToStore(fieldOfView, gridMapping(fieldOfView, store.grid));
-    for (let v = 0; v < y.length; v++) if (inside[v] === 0) y[v] = 0;
+    for (let v = 0; v < y.length; v++) if (inside[v] === 0 || !Number.isFinite(inside[v])) y[v] = 0;
   }
   onStatus?.(`Reading ${marker} models…`);
   const model = await store.loadMarker(marker, { signal });

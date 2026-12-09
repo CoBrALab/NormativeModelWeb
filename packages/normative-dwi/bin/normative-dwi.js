@@ -21,7 +21,9 @@ Each map is one of ${MARKERS.join(", ")}, named in its file name (NDI, FWF/FISO 
 ODI are also recognised) or given with --marker. The models use the person's
 SynthSeg CSF and white-matter probabilities as covariates (--prob-csf,
 --prob-wm). Every map must already be on the UK Biobank 2 mm template grid.
-ISOVF needs the FA map in the same run: it is scored only where FA is not 0.
+A name that also names a tissue probability (space-FA_label-WM_probseg) needs
+--marker. ISOVF needs the FA map in the same run: it is scored only where FA
+is a number other than 0.
 
 The person is scored at the UK Biobank site and sequence the models know best
 (nm_pipeline's --mode apply for an unknown site), so site effects are not

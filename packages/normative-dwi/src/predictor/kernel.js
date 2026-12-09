@@ -18,7 +18,8 @@
 // 4-knot basis). Each batch effect's one-hot block has a column per level the
 // voxel was trained with (be_map ≥ 0), numbered by be_map. Rows are padded to
 // the store's D; the padding (m = 0, A = identity) is never read.
-import { COVARIATES, LOG_OFFSET } from "../model.js";
+import { COVARIATES, covariateBit, LOG_OFFSET } from "../model.js";
+import { checkSizes, parseLevelColumn } from "../model-store/design.js";
 
 const DEGREE = 3;
 
@@ -77,7 +78,7 @@ export function choleskyLower(aTriu, offset, D, L, n = D) {
 export function levelColumns(model, levels) {
   return model.batchEffectDims.map((effect) => {
     const columns = [];
-    model.beLevelColumns.forEach((column, c) => column.split("=", 1)[0] === effect && columns.push(c));
+    model.beLevelColumns.forEach((column, c) => parseLevelColumn(column)?.effect === effect && columns.push(c));
     const level = levels[effect];
     if (level === undefined) throw new Error(`No level given for batch effect ${effect}`);
     const chosen = model.beLevelColumns.indexOf(`${effect}=${level}`);
@@ -92,8 +93,8 @@ export const BLOCK = 4096;
 /**
  * A scorer for one subject and one marker. `subject.levels` maps every batch
  * effect to the subject's level ({Sex: "0", Scanner: "cheadle", ...});
- * `subject.tissue` holds probCSF and probWM per store voxel (needed where a
- * voxel uses them). `y` holds the map per store voxel.
+ * `subject.tissue` holds probCSF and probWM per store voxel. `y` holds the
+ * map per store voxel.
  *
  * A voxel is scored when it is modelled, y is finite and nonzero (0 =
  * missing), every covariate of the store is finite, used by the voxel or not
@@ -105,12 +106,15 @@ export const BLOCK = 4096;
 export function createScorer(model, subject, y) {
   const { nVox, D, nHyp, nCov, nKnots } = model;
   if (y.length !== nVox) throw new Error(`Expected ${nVox} values, got ${y.length}`);
+  // Enough knots that the B-spline basis stays inside its covariate's
+  // columns of Φ, and hyp wide enough that no voxel reads the next one's.
+  checkSizes(model.marker ?? "model", model);
   const nBasis = nKnots - DEGREE - 1;
   const nBe = model.beLevelColumns.length;
   const effects = levelColumns(model, subject.levels);
   // Per store covariate: where its raw value comes from, and its bit.
   const sources = model.covariates.map((name) => {
-    const bit = 1 << COVARIATES.indexOf(name);
+    const bit = covariateBit(name);
     if (name === "Age") return { bit, value: () => subject.age };
     const values = subject.tissue?.[name];
     if (values && values.length !== nVox) throw new Error(`${name}: expected ${nVox} values, got ${values.length}`);
@@ -129,6 +133,7 @@ export function createScorer(model, subject, y) {
   const left = new Float64Array(DEGREE + 1);
   const right = new Float64Array(DEGREE + 1);
   const L = new Float64Array(D * D);
+  const seen = new Uint8Array(nBe);
 
   /** Score the voxels of one block (model-store blocks: start, stop and that range's arrays). */
   function score(block, from = block.start, to = block.stop) {
@@ -183,15 +188,18 @@ export function createScorer(model, subject, y) {
           known = false;
           break;
         }
+        // The effect's levels this voxel was trained with must number its
+        // columns 0..width-1, one each: otherwise the 1 lands outside the
+        // effect's block or on another level's column, and z is wrong.
         let width = 0;
-        let sharing = 0;
+        for (const c of columns) if (block.beMap[b * nBe + c] >= 0) width++;
+        seen.fill(0, 0, width);
         for (const c of columns) {
           const j = block.beMap[b * nBe + c];
-          if (j >= 0) width++;
-          if (j === k) sharing++;
+          if (j < 0) continue;
+          if (j >= width || seen[j]) throw new Error(`voxel ${v}: the store's be_map does not number the ${width} ${effect} levels one column each`);
+          seen[j] = 1;
         }
-        // Outside its block, or shared with another level, the 1 would give a wrong z.
-        if (k >= width || sharing !== 1) throw new Error(`voxel ${v}: the store's be_map does not number the ${width} ${effect} levels one column each`);
         phi[col + k] = 1;
         col += width;
       }
@@ -235,7 +243,7 @@ export function createScorer(model, subject, y) {
       valid[v] = 1;
       outside[v] = flags;
       counts.scored++;
-      for (const name of COVARIATES) if (flags & (1 << COVARIATES.indexOf(name))) counts.clamped[name]++;
+      for (const name of COVARIATES) if (flags & covariateBit(name)) counts.clamped[name]++;
     }
   }
 

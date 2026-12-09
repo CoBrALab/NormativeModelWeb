@@ -24,8 +24,7 @@ import {
   fieldOfViewOverlap,
   filesDirectory,
   gridMapping,
-  guessMarker,
-  guessTissue,
+  guessRole,
   isMarker,
   levelsText,
   NothingScoredError,
@@ -103,7 +102,7 @@ $("privacyBtn").onclick = () => info.open("Privacy", $("privacyContent"));
 /** What a loaded map is used as: a marker to score, a tissue covariate, or nothing. */
 type Role = Marker | TissueCovariate;
 const isTissue = (role: Role | null): role is TissueCovariate => (TISSUE_COVARIATES as readonly string[]).includes(role ?? "");
-const TISSUE_LABELS: Record<TissueCovariate, string> = { probCSF: "CSF probability (covariate)", probWM: "WM probability (covariate)" };
+const TISSUE_LABELS: Record<TissueCovariate, string> = { probCSF: "CSF probability", probWM: "WM probability" };
 
 interface InputMap {
   file: File;
@@ -319,7 +318,7 @@ function renderMapList() {
       label.textContent = input.file.name;
       const select = document.createElement("select");
       select.id = `marker-${index}`;
-      select.append(new Option("Not used", ""), ...MARKERS.map((m) => new Option(m, m)), ...TISSUE_COVARIATES.map((t) => new Option(TISSUE_LABELS[t], t)));
+      select.append(new Option("Not used", ""), ...MARKERS.map((m) => new Option(m, m)), ...TISSUE_COVARIATES.map((t) => new Option(`${TISSUE_LABELS[t]} (covariate)`, t)));
       select.value = input.role ?? "";
       select.disabled = Boolean(running);
       select.onchange = () => {
@@ -370,7 +369,7 @@ async function loadMaps(files: File[], signal?: AbortSignal): Promise<InputMap[]
     if (generation !== loadGeneration) return [];
     try {
       const map = await loadSubjectMap(file.name, await file.arrayBuffer());
-      loaded.push({ file, map, role: guessMarker(file.name) ?? guessTissue(file.name), problem: store ? gridProblem(map, store) : undefined });
+      loaded.push({ file, map, role: guessRole(file.name), problem: store ? gridProblem(map, store) : undefined });
     } catch (error) {
       status((error as Error).message, true);
     }
@@ -395,7 +394,7 @@ async function loadMaps(files: File[], signal?: AbortSignal): Promise<InputMap[]
   // (drop-zone adds never fire `change`, and failed files are not in the list).
   reportFiles();
   const unnamed = loaded.filter((i) => !i.role).length;
-  const missing = TISSUE_COVARIATES.filter((t) => !tissueInput(t)).map((t) => TISSUE_LABELS[t].replace(" (covariate)", ""));
+  const missing = TISSUE_COVARIATES.filter((t) => !tissueInput(t)).map((t) => TISSUE_LABELS[t]);
   if (duplicates.length) status(`Same marker or tissue twice; set to "Not used": ${duplicates.join(", ")}`, true);
   else if (loaded.length) {
     const todo = [unnamed ? `choose what ${unnamed} map(s) are` : "", missing.length ? `add the ${missing.join(" and ")} map${missing.length > 1 ? "s" : ""}` : ""].filter(Boolean);
@@ -463,7 +462,7 @@ async function run(cov: Covariates, signal: AbortSignal): Promise<RunResult> {
   const tissueMaps: Partial<Record<TissueCovariate, SubjectMap>> = {};
   for (const name of TISSUE_COVARIATES) {
     const input = tissueInput(name);
-    if (!input) throw new Error(`Load the ${TISSUE_LABELS[name].replace(" (covariate)", "")} map (${name}): the models use it as a covariate`);
+    if (!input) throw new Error(`Load the ${TISSUE_LABELS[name]} map (${name}): the models use it as a covariate`);
     if (input.problem) throw new Error(`${input.file.name}: ${input.problem}`);
     tissueMaps[name] = input.map;
   }

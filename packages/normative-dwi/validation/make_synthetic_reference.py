@@ -16,7 +16,7 @@ D = 25), and each case is scored by nm_pipeline's numpy BLR
 rows are known to hold the whole model.
 
 The cases give the RAW inputs (age in years, tissue probabilities, the
-subject's levels), some outside the voxel's support or with a probability
+subject's levels), some outside the voxel's training range or with a probability
 that has no finite log. The expected z comes from clamping the way n01's
 --mode apply does: log, then clip into cov_ranges. The browser must do the
 same.
@@ -139,7 +139,10 @@ def cases_for(rows, cov_list, rng):
                       "sex": "1", "scanner": "cheadle"})
     # Exact zero probability: log(1e-6), far below any range.
     cases.append({"age": 60.0, "probCSF": 0.0, "probWM": 0.0, "sex": "0", "scanner": "reading"})
-    # No finite log: scored only when the voxel does not use that covariate.
+    # No finite log. PCNtoolkit's predict scores these when the voxel does not
+    # use that covariate, so the oracle gives a z; nm_pipeline (n01
+    # prepare_voxel_frames, dropna) and the kernel drop the row instead, and
+    # test/fixtures.js caseHasTissue expects them unscored.
     cases.append({"age": 60.0, "probCSF": -0.5, "probWM": prob("probWM", 0.5), "sex": "0", "scanner": "cheadle"})
     cases.append({"age": 60.0, "probCSF": prob("probCSF", 0.5), "probWM": float("nan"), "sex": "1", "scanner": "newcastle"})
     for case in cases:

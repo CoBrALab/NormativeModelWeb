@@ -34,6 +34,26 @@ const ABSENT_MEANS = {
   basis_column: 0,
 };
 
+/** A level column's batch effect and level ("Scanner=cheadle"), or null when it has no "=". */
+export function parseLevelColumn(column) {
+  const at = column.indexOf("=");
+  return at < 0 ? null : { effect: column.slice(0, at), level: column.slice(at + 1) };
+}
+
+/**
+ * Throws unless a marker's sizes fit the kernel's arrays: a cubic B-spline
+ * needs at least 2 × (degree + 1) knots (degree + 1 basis functions), and hyp
+ * holds a variance weight per covariate and the intercept, then γ0, γ1 and
+ * log α.
+ */
+export function checkSizes(marker, { nCov, nHyp, nKnots }) {
+  const problems = [];
+  const knots = 2 * (BSPLINE.degree + 1);
+  if (!(nKnots >= knots)) problems.push(`n_knots is ${nKnots}, expected at least ${knots}`);
+  if (!(nHyp >= nCov + 4)) problems.push(`n_hyp is ${nHyp}, expected at least ${nCov + 4} for ${nCov} covariates`);
+  if (problems.length) throw new Error(`${marker}: unsupported model sizes (${problems.join("; ")})`);
+}
+
 function mismatches(actual, expected, prefix) {
   const value = (key) => (actual && key in actual ? actual[key] : ABSENT_MEANS[key]);
   return Object.entries(expected)
@@ -61,7 +81,9 @@ export function checkDesign(marker, attrs) {
   const dims = attrs.batch_effect_dims ?? [];
   if (!dims.includes("Sex")) problems.push(`batch effects are ${JSON.stringify(dims)}, expected Sex among them`);
   for (const column of attrs.be_level_columns ?? []) {
-    if (!dims.includes(column.split("=", 1)[0])) problems.push(`level column ${column} names no batch effect`);
+    const parsed = parseLevelColumn(column);
+    if (!parsed) problems.push(`level column ${column} has no =level`);
+    else if (!dims.includes(parsed.effect)) problems.push(`level column ${column} names no batch effect`);
   }
   if (problems.length) throw new Error(`${marker}: unsupported model design (${problems.join("; ")})`);
 }
@@ -77,7 +99,7 @@ export function checkDesign(marker, attrs) {
 export function applyLevels(beLevelColumns, levelTotals, sex) {
   const best = {};
   beLevelColumns.forEach((column, c) => {
-    const [effect, level] = column.split(/=(.*)/s);
+    const { effect, level } = parseLevelColumn(column);
     if (effect === "Sex") return;
     const current = best[effect];
     const total = levelTotals[c];

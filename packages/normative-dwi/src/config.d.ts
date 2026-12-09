@@ -13,6 +13,8 @@ export function zmapFileName(marker: Marker): string;
 export function outsideFileName(marker: Marker): string;
 /** The tissue probability a file name names (probCSF or probWM), or null. */
 export function guessTissue(fileName: string): TissueCovariate | null;
+/** What a file name says a map is (a marker or a tissue probability), or null when it names neither, or both. */
+export function guessRole(fileName: string): Marker | TissueCovariate | null;
 /** One status line per reason that left voxels with a model and a value unscored, or none. */
 export function skippedNotices(counts: Pick<ScoreCounts, "missingCovariate" | "unknownLevel">): string[];
 /** One status line per covariate that was clamped into the training range somewhere, or none. */

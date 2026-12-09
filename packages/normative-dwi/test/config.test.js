@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { clampingNotices, guessMarker, guessTissue, levelsText, outsideFileName, parseCovariates, parseMarker, skippedNotices, zmapFileName } from "../src/config.js";
+import { clampingNotices, guessMarker, guessRole, guessTissue, levelsText, outsideFileName, parseCovariates, parseMarker, skippedNotices, zmapFileName } from "../src/config.js";
 
 test("markers are recognised from common file names", () => {
   for (const [name, marker] of [
@@ -33,9 +33,18 @@ test("tissue probability maps are recognised from common file names", () => {
     ["sub-01_label-CSF_probseg.nii.gz", "probCSF"],
     ["sub-01_label-WM_probseg.nii.gz", "probWM"],
   ]) assert.equal(guessTissue(name), tissue, name);
-  for (const name of ["maps_UKB_dti_FA.nii.gz", "csf_and_wm.nii.gz", "probGM.nii.gz", "sub_WM_mask.nii.gz", "CSF.nii.gz", "sub-01_label-WM_mask.nii.gz"]) assert.equal(guessTissue(name), null, name);
+  for (const name of ["maps_UKB_dti_FA.nii.gz", "csf_and_wm.nii.gz", "probGM.nii.gz", "sub_WM_mask.nii.gz", "CSF.nii.gz", "sub-01_label-WM_mask.nii.gz", "sub-01_desc-probseg_label-WM_mask.nii.gz"]) {
+    assert.equal(guessTissue(name), null, name);
+  }
   // A marker map is never taken for a tissue map, nor the reverse.
   assert.equal(guessMarker("maps_UKB_probCSF.nii.gz"), null);
+});
+
+test("a file name that names both a marker and a tissue map is left for the user to choose", () => {
+  for (const name of ["sub-01_space-FA_label-WM_probseg.nii.gz", "sub-01_from-T1w_to-FA_probCSF.nii.gz"]) assert.equal(guessRole(name), null, name);
+  assert.equal(guessRole("maps_UKB_dti_FA.nii.gz"), "FA");
+  assert.equal(guessRole("sub-01_label-CSF_probseg.nii.gz"), "probCSF");
+  assert.equal(guessRole("notes.nii"), null);
 });
 
 test("a notice per clamped covariate, none when nothing was clamped", () => {

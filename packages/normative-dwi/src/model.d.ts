@@ -1,6 +1,6 @@
 export const MARKERS: readonly ["FA", "MD", "ICVF", "ISOVF", "OD"];
 export type Marker = (typeof MARKERS)[number];
-/** Markers scored only where another marker's map is not 0 (ISOVF: where FA is not 0). */
+/** Markers scored only where another marker's map is a number other than 0 (ISOVF: where FA is). */
 export const FIELD_OF_VIEW: Readonly<Partial<Record<Marker, Marker>>>;
 
 /** Every covariate a voxel model may use, in the store's n_cov order. */
@@ -13,7 +13,10 @@ export const LOG_OFFSET: number;
 
 export type Sex = "female" | "male";
 
-/** The subject's covariates as entered; age in years. */
+/**
+ * The subject's age (years) and sex as entered. Age is a covariate; sex picks
+ * the subject's level of the Sex batch effect (sexLevel).
+ */
 export interface Covariates {
   age: number;
   sex: Sex;

@@ -1,15 +1,15 @@
 // ModelStore: open an nmzarr store (format 0.3, nm_pipeline
 // docs/nmzarr/reference/format.md) and stream one marker's voxel models, a
-// shard at a time, as typed arrays. Hides zarrita, sharding and codecs,
-// consolidated metadata and where the bytes come from. Caching is the
-// caller's: a URL source takes the fetch to use (the web app passes its
+// block of inner chunks at a time, as typed arrays. Hides zarrita, sharding
+// and codecs, consolidated metadata and where the bytes come from. Caching is
+// the caller's: a URL source takes the fetch to use (the web app passes its
 // persistent cache).
 //
 // A marker is never held whole: with D = 25, A_triu alone is ~790 MB for
 // the UK Biobank grid.
 import * as zarr from "zarrita";
 import { MARKERS } from "../model.js";
-import { checkDesign } from "./design.js";
+import { checkDesign, checkSizes } from "./design.js";
 import { directoryStore } from "./directory-store.js";
 
 export const FORMAT_VERSION = "0.3";
@@ -95,7 +95,7 @@ export async function openModelStore(source) {
   /**
    * One marker's models: its design (sizes, covariates, level columns), the
    * training rows of each level summed over its modelled voxels, and
-   * blocks(), which reads the voxel models one shard at a time.
+   * blocks(), which reads the voxel models BLOCK_CHUNKS inner chunks at a time.
    */
   async function loadMarker(marker, options = {}) {
     if (!markers.includes(marker)) throw new Error(`${label} has no ${marker} models`);
@@ -107,6 +107,7 @@ export async function openModelStore(source) {
     const beLevelColumns = [...groupAttrs.be_level_columns];
     const dims = { D: d.D, nHyp: d.n_hyp, nKnots: d.n_knots, nCov: covariates.length, nBe: beLevelColumns.length };
     if (d.n_cov !== dims.nCov || d.n_be_levels !== dims.nBe) throw new Error(`${marker}: dims do not match its covariates and level columns`);
+    checkSizes(marker, dims);
 
     const open = async (name, dtype, width) => {
       const array = await zarr.open.v3(group.resolve(name), { kind: "array" });
@@ -123,25 +124,29 @@ export async function openModelStore(source) {
     // peak memory, which matters more in a browser tab.
     const step = BLOCK_CHUNKS * arrays[0].array.chunks[0];
 
-    // Level totals for applyLevels: be_counts summed over modelled voxels.
-    // be_counts and has_model are small (~7 MB together for UK Biobank).
+    // has_model (~300 kB for UK Biobank) is read once and kept: the level
+    // totals and every block use it.
+    const hasModel = await readRows(arrays[0].array, "bool", 0, nVox, options.signal);
+    const streamed = arrays.filter(({ field }) => field.key !== "hasModel");
+
+    // Level totals for applyLevels: be_counts (~7 MB) summed over modelled voxels.
     const counts = await open("be_counts", "int32", dims.nBe);
     const levelTotals = new Float64Array(dims.nBe);
     for (let start = 0; start < nVox; start += step) {
       options.signal?.throwIfAborted();
       const stop = Math.min(start + step, nVox);
-      const [has, rows] = await Promise.all([readRows(arrays[0].array, "bool", start, stop, options.signal), readRows(counts, "int32", start, stop, options.signal)]);
-      for (let v = 0; v < stop - start; v++) if (has[v]) for (let c = 0; c < dims.nBe; c++) levelTotals[c] += rows[v * dims.nBe + c];
+      const rows = await readRows(counts, "int32", start, stop, options.signal);
+      for (let v = 0; v < stop - start; v++) if (hasModel[start + v]) for (let c = 0; c < dims.nBe; c++) levelTotals[c] += rows[v * dims.nBe + c];
     }
 
-    /** The voxel models, one shard per block, in voxel order. */
+    /** The voxel models, BLOCK_CHUNKS inner chunks per block, in voxel order. */
     async function* blocks({ signal, onProgress } = {}) {
       for (let start = 0; start < nVox; start += step) {
         signal?.throwIfAborted();
         const stop = Math.min(start + step, nVox);
-        const values = await Promise.all(arrays.map(({ field, array }) => readRows(array, field.dtype, start, stop, signal)));
-        const block = { start, stop };
-        arrays.forEach(({ field }, k) => (block[field.key] = values[k]));
+        const values = await Promise.all(streamed.map(({ field, array }) => readRows(array, field.dtype, start, stop, signal)));
+        const block = { start, stop, hasModel: hasModel.subarray(start, stop) };
+        streamed.forEach(({ field }, k) => (block[field.key] = values[k]));
         onProgress?.(stop / nVox);
         yield block;
       }

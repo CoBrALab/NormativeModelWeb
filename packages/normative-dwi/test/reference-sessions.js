@@ -8,7 +8,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { MARKERS, TISSUE_COVARIATES } from "../src/model.js";
+import { FIELD_OF_VIEW, MARKERS, TISSUE_COVARIATES } from "../src/model.js";
 import { loadSubjectMap } from "../src/subject-image/index.js";
 import { makeNifti } from "./nifti.js";
 
@@ -28,6 +28,9 @@ export function referenceSessions(dir) {
     .sort((a, b) => (a.folder < b.folder ? -1 : 1));
 }
 
+/** The markers, plus the maps that bound their field of view (FA for ISOVF). */
+const withFieldOfView = (markers) => MARKERS.filter((m) => markers.includes(m) || markers.some((other) => FIELD_OF_VIEW[other] === m));
+
 function session(folder) {
   const [header, row] = readTsv(join(folder, "demographics.tsv"));
   const field = (name) => row[header.indexOf(name)];
@@ -37,6 +40,7 @@ function session(folder) {
   if (!sex) throw new Error(`${folder}: unknown sex ${field("sex")}`);
   const reference = (marker) => join(sessionDir, "maps_deviations", `nm_zscore_${marker}_UKB.nii.gz`);
   const input = (name) => join(sessionDir, "anat", "maps_ukb_space", `maps_UKB_${STUBS[name]}.nii.gz`);
+  const markers = MARKERS.filter((m) => existsSync(reference(m)));
   return {
     folder,
     id,
@@ -45,16 +49,19 @@ function session(folder) {
     age: Number(field("age")),
     ageText: field("age"),
     sex,
-    markers: MARKERS.filter((m) => existsSync(reference(m))),
+    markers,
+    /** The maps to score: the markers, with FA when ISOVF is among them. */
+    scored: withFieldOfView(markers),
     reference,
 
     /**
-     * Step 1's maps as float32, as m03 reads them. ISOVF is not masked here:
-     * the scoring under test does that. Returns {name: map}.
+     * Step 1's maps as float32, as m03 reads them: `scored` and the tissue
+     * probabilities. ISOVF is not masked here: the scoring under test does
+     * that. Returns {name: map}.
      */
     async inputs() {
       const out = {};
-      for (const name of [...MARKERS, ...TISSUE_COVARIATES]) out[name] = await loadSubjectMap(input(name), readFileSync(input(name)));
+      for (const name of [...this.scored, ...TISSUE_COVARIATES]) out[name] = await loadSubjectMap(input(name), readFileSync(input(name)));
       for (const map of Object.values(out)) map.data = Float64Array.from(Float32Array.from(map.data));
       return out;
     },

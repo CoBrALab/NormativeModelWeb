@@ -122,6 +122,7 @@ def score(model, cases):
     import n01_store  # noqa: F401  (n01_blr needs its path set up)
 
     covs = list(model.covariates)
+    batch = list(model.batch_effect_dims)
     rows, keep = [], []
     for k, case in enumerate(cases):
         values = nm03.covariate_values(case["age"], case["probCSF"], case["probWM"], covs)
@@ -130,9 +131,9 @@ def score(model, cases):
             continue
         values, clamped = nm03.clamp(values, model.covariate_ranges, covs)
         case["clamped"] = clamped
-        rows.append((*values, case["y"], case["sex"], case["scanner"], case["sequence"]))
+        rows.append((*values, case["y"], *(case[effect.lower()] for effect in batch)))
         keep.append(k)
-    z = nm03.oracle_z(model, rows, list(model.batch_effect_dims))
+    z = nm03.oracle_z(model, rows, batch)
     for k, zk in zip(keep, z, strict=True):
         cases[k]["z"] = float(zk)
 

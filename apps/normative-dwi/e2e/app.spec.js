@@ -23,7 +23,7 @@ test.describe("whole subject", () => {
     const [session] = referenceSessions(DIR);
     expect(session, `a finished session in ${DIR}`).toBeTruthy();
     const inputs = await session.writeInputs(testInfo.outputPath("inputs"));
-    const files = [...session.markers.map((marker) => inputs[marker]), inputs.probCSF, inputs.probWM];
+    const files = [...session.scored.map((marker) => inputs[marker]), inputs.probCSF, inputs.probWM];
     await page.goto("/");
     await page.locator("#imageInput").setInputFiles(files);
     await expect(page.locator("#mapList select")).toHaveCount(files.length);
@@ -41,12 +41,14 @@ test.describe("whole subject", () => {
     console.log(`${session.id} ${session.tp}: ${await page.locator("#statusText").textContent()} (wall ${seconds.toFixed(1)} s)`);
 
     const rows = page.locator("#resultList").getByRole("button", { name: "Download", exact: true });
-    await expect(rows).toHaveCount(2 * session.markers.length);
-    for (let k = 0; k < 2 * session.markers.length; k += 2) {
+    await expect(rows).toHaveCount(2 * session.scored.length);
+    for (let k = 0; k < 2 * session.scored.length; k += 2) {
       const download = page.waitForEvent("download");
       await rows.nth(k).click();
       const file = await download;
       const marker = file.suggestedFilename().replace("_zscore.nii.gz", "");
+      // FA scored only to bound ISOVF has no reference to compare with.
+      if (!session.markers.includes(marker)) continue;
       const ours = await loadSubjectMap("ours", readFileSync(await file.path()));
       const { worst, mismatched, scored } = await session.compare(marker, ours);
       console.log(`${marker}: max rel |Δz| ${worst.toExponential(2)}, ${scored} scored, ${mismatched} scored by one side only`);
