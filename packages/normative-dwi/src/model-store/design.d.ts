@@ -1,4 +1,4 @@
-/** A level column's batch effect and level ("Scanner=cheadle"), or null when it has no "=". */
+/** A level column's batch effect and level ("Scanner=cheadle"), or null when it has no "=" or the effect or the level is empty. */
 export function parseLevelColumn(column: string): { effect: string; level: string } | null;
 /** Throws unless a marker's sizes fit the kernel's arrays (enough knots for a cubic B-spline, hyp wide enough for every covariate). */
 export function checkSizes(marker: string, sizes: { nCov: number; nHyp: number; nKnots: number }): void;
