@@ -73,6 +73,8 @@ export async function nodeTools({ threads = availableParallelism(), onLog = () =
 
   return {
     greedy,
+    // SYNTHSEG_MAX_VOXELS: crop for SynthSeg as the browser must (e.g. 7456540, its 2 GiB buffer).
+    ...(process.env.SYNTHSEG_MAX_VOXELS ? { synthsegMaxVoxels: Number(process.env.SYNTHSEG_MAX_VOXELS) } : {}),
     async synthstrip(volume) {
       const sessionOptions = { executionProviders: ["cpu"], graphOptimizationLevel: "all", intraOpNumThreads: threads, interOpNumThreads: 1, enableCpuMemArena: false };
       const result = await runSynthstrip({

@@ -22,6 +22,40 @@ export function withData(like, data, frames = 1) {
   return { dims: [...like.dims], affine: like.affine.map((row) => [...row]), frames, data };
 }
 
+/**
+ * The box of voxels where `mask` > 0.5, grown by `marginMm` on every side and clipped to the grid,
+ * as a new one-frame volume of `volume` with the affine moved to the box's first voxel; null when
+ * the mask is empty. The cropped image keeps its world positions, so maps made from it resample
+ * back onto the full grid.
+ */
+export function cropToMask(volume, mask, marginMm) {
+  const [nx, ny, nz] = volume.dims;
+  const lo = [Infinity, Infinity, Infinity];
+  const hi = [-1, -1, -1];
+  for (let k = 0, i = 0; k < nz; k++) for (let j = 0; j < ny; j++) for (let x = 0; x < nx; x++, i++) {
+    if (!(mask.data[i] > 0.5)) continue;
+    const at = [x, j, k];
+    for (let a = 0; a < 3; a++) {
+      if (at[a] < lo[a]) lo[a] = at[a];
+      if (at[a] > hi[a]) hi[a] = at[a];
+    }
+  }
+  if (hi[0] < 0) return null;
+  const step = spacing(volume.affine);
+  const start = lo.map((v, a) => Math.max(0, v - Math.ceil(marginMm / step[a])));
+  const end = hi.map((v, a) => Math.min(volume.dims[a] - 1, v + Math.ceil(marginMm / step[a])));
+  const dims = start.map((v, a) => end[a] - v + 1);
+  const data = new Float32Array(dims[0] * dims[1] * dims[2]);
+  for (let k = 0, o = 0; k < dims[2]; k++) for (let j = 0; j < dims[1]; j++) {
+    const from = start[0] + nx * (start[1] + j + ny * (start[2] + k));
+    data.set(volume.data.subarray(from, from + dims[0]), o);
+    o += dims[0];
+  }
+  const origin = toWorld(volume.affine, start);
+  const affine = volume.affine.map((row, r) => (r < 3 ? [row[0], row[1], row[2], origin[r]] : [...row]));
+  return { dims, affine, frames: 1, data };
+}
+
 /** Frame `k` of a volume, as a one-frame volume (a view, not a copy). */
 export function frame(volume, k) {
   const n = voxelCount(volume);

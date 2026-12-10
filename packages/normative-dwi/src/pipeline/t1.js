@@ -1,6 +1,6 @@
 // The T1 steps of nm_pipeline's a01_preprocess_t1.sh that are arithmetic, not tools: the
 // reorientation to standard and t1_norm (TruncateImageIntensity, then RescaleImage 0 100).
-import { determinant3, spacing, voxelCount, withData } from "./volume.js";
+import { determinant3, spacing, toWorld, voxelCount, withData } from "./volume.js";
 
 /**
  * fslreorient2std: the same voxels permuted and flipped (no interpolation) so the axes run
@@ -132,4 +132,89 @@ export function normalizeT1(volume, mask, { lower = 0.005, upper = 0.995, bins =
   const scale = outMax > outMin ? 100 / (outMax - outMin) : 0;
   for (let i = 0; i < n; i++) out[i] = (out[i] - outMin) * scale;
   return withData(volume, out);
+}
+
+/** SynthSeg's browser limit: its largest GPU buffer, 288 bytes per padded voxel, must stay under 2 GiB. */
+export const SYNTHSEG_MAX_VOXELS = Math.floor((2 ** 31 - 1) / 288);
+
+/**
+ * The T1 cut down for SynthSeg in the browser, so that it fits SynthSeg's GPU buffer and gives what
+ * SynthSeg gives on the whole image (mri_synthseg in a01). The network pools by 32, so the crop
+ * keeps every voxel at its place modulo 32 in SynthSeg's padded grid, and it is filled with the
+ * image itself (no padding of SynthSeg's own): per axis a whole multiple of 32 that covers the
+ * brain mask's box, one block more where the limit allows, the largest that fits. Intensities are
+ * clipped to the whole image's 0.5th and 99.5th percentiles first and, where the crop holds too
+ * few voxels at those values, its outermost voxels are set to them, so that SynthSeg's own
+ * percentile rescale of the crop is its rescale of the whole image. Returns the image itself when
+ * it already fits, or null when even the smallest crop does not. Needs a 1 mm image on axes
+ * aligned to RAS (SynthSeg resamples others, and the alignment would not hold).
+ */
+export function cropForSynthseg(volume, mask, { maxVoxels = SYNTHSEG_MAX_VOXELS } = {}) {
+  const A = volume.dims;
+  const padded = (n) => Math.max(128, Math.ceil(n / 32) * 32);
+  if (padded(A[0]) * padded(A[1]) * padded(A[2]) <= maxVoxels) return volume;
+  // Each voxel axis: its RAS row and whether SynthSeg flips it.
+  const flip = [0, 1, 2].map((a) => {
+    const column = [0, 1, 2].map((r) => volume.affine[r][a]);
+    const row = column.reduce((best, v, i) => (Math.abs(v) > Math.abs(column[best]) ? i : best), 0);
+    return column[row] < 0;
+  });
+  const lo = [Infinity, Infinity, Infinity];
+  const hi = [-1, -1, -1];
+  for (let k = 0, i = 0; k < A[2]; k++) for (let j = 0; j < A[1]; j++) for (let x = 0; x < A[0]; x++, i++) {
+    if (!(mask.data[i] > 0.5)) continue;
+    const at = [x, j, k];
+    for (let a = 0; a < 3; a++) {
+      if (at[a] < lo[a]) lo[a] = at[a];
+      if (at[a] > hi[a]) hi[a] = at[a];
+    }
+  }
+  if (hi[0] < 0) return null;
+  // Per axis, the start that keeps the alignment for a crop of `c` voxels (c a multiple of 32, so
+  // SynthSeg adds no padding): s ≡ −o (mod 32), or s ≡ A + o − c when SynthSeg flips the axis,
+  // where o is the whole image's padding before it. The latest such start at or before the box.
+  const options = [0, 1, 2].map((a) => {
+    const o = Math.floor((padded(A[a]) - A[a]) / 2);
+    const first = Math.max(128, Math.ceil((hi[a] - lo[a] + 1) / 32) * 32);
+    const out = [];
+    for (const c of [first, first + 32]) {
+      const want = flip[a] ? A[a] + o - c : -o;
+      let s = lo[a] - ((((lo[a] - want) % 32) + 32) % 32);
+      if (s + c - 1 < hi[a]) s += 32;
+      if (s <= lo[a] && s + c - 1 >= hi[a]) out.push({ s, c });
+    }
+    return out;
+  });
+  let best = null;
+  for (const x of options[0]) for (const y of options[1]) for (const z of options[2]) {
+    const n = x.c * y.c * z.c;
+    if (n <= maxVoxels && (!best || n > best.n)) best = { n, start: [x.s, y.s, z.s], size: [x.c, y.c, z.c] };
+  }
+  if (!best) return null;
+  const sorted = Float64Array.from(volume.data.subarray(0, A[0] * A[1] * A[2])).sort();
+  const percentile = (p) => {
+    const position = (p / 100) * (sorted.length - 1);
+    const below = Math.floor(position);
+    return sorted[below] + (position - below) * (sorted[Math.min(below + 1, sorted.length - 1)] - sorted[below]);
+  };
+  const low = percentile(0.5);
+  const high = percentile(99.5);
+  const { start, size } = best;
+  const data = new Float32Array(best.n);
+  for (let k = 0, i = 0; k < size[2]; k++) for (let j = 0; j < size[1]; j++) for (let x = 0; x < size[0]; x++, i++) {
+    const X = start[0] + x;
+    const Y = start[1] + j;
+    const Z = start[2] + k;
+    const inside = X >= 0 && Y >= 0 && Z >= 0 && X < A[0] && Y < A[1] && Z < A[2];
+    data[i] = inside ? Math.min(high, Math.max(low, volume.data[X + A[0] * (Y + A[1] * Z)])) : low;
+  }
+  // SynthSeg takes numpy's linear percentiles of the crop: with more than 0.5% of its voxels at
+  // `low` and at `high` (plus one), they land exactly on them.
+  const need = Math.ceil(0.005 * (data.length - 1)) + 2;
+  let lacking = need - data.reduce((count, v) => count + (v <= low ? 1 : 0), 0);
+  for (let i = 0; lacking > 0 && i < data.length; i++) if (data[i] > low) { data[i] = low; lacking--; }
+  lacking = need - data.reduce((count, v) => count + (v >= high ? 1 : 0), 0);
+  for (let i = data.length - 1; lacking > 0 && i >= 0; i--) if (data[i] < high) { data[i] = high; lacking--; }
+  const origin = toWorld(volume.affine, start);
+  return { dims: size, affine: volume.affine.map((row, r) => (r < 3 ? [row[0], row[1], row[2], origin[r]] : [...row])), frames: 1, data };
 }

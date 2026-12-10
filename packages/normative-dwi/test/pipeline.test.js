@@ -5,8 +5,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { detectShells, padOddSlices, parseBvals, parseBvecs, parseGradients, planFits, roundToShells, volumesOf } from "../src/pipeline/dwi.js";
 import { comInit, maskedPercentile, runRawPipeline, STEPS } from "../src/pipeline/index.js";
-import { histogramQuantile, normalizeT1, reorientToStd } from "../src/pipeline/t1.js";
-import { readVolume, toWorld, writeNifti } from "../src/pipeline/volume.js";
+import { cropForSynthseg, histogramQuantile, normalizeT1, reorientToStd, SYNTHSEG_MAX_VOXELS } from "../src/pipeline/t1.js";
+import { cropToMask, readVolume, toWorld, writeNifti } from "../src/pipeline/volume.js";
 
 // One ADNI session's main series: b0 ×13, 500 ×6, 1000 ×48, 2000 ×60, with scanner jitter.
 const BVALS = [
@@ -289,4 +289,45 @@ test("runRawPipeline on one shell fits DTI only and gives FA and MD in UK Bioban
   const corrected = await runRawPipeline(withReverse);
   assert.equal(withReverse.calls.fieldFromReverse, 1);
   assert.deepEqual(corrected.intermediate.field_hz.dims, [6, 6, 4]);
+});
+
+test("cropToMask keeps the mask's box plus the margin, at the same world positions", () => {
+  const dims = [10, 8, 6];
+  const affine = [[2, 0, 0, -10], [0, 2, 0, -8], [0, 0, 2, -6], [0, 0, 0, 1]];
+  const n = dims[0] * dims[1] * dims[2];
+  const data = Float32Array.from({ length: n }, (_, i) => i);
+  const mask = new Float32Array(n);
+  const at = (x, y, z) => x + dims[0] * (y + dims[1] * z);
+  mask[at(4, 3, 2)] = 1;
+  mask[at(5, 4, 2)] = 1;
+  const volume = { dims, affine, frames: 1, data };
+  const crop = cropToMask(volume, { dims, affine, frames: 1, data: mask }, 2); // 2 mm: one voxel
+  assert.deepEqual(crop.dims, [4, 4, 3]);
+  assert.deepEqual(crop.affine[0], [2, 0, 0, -10 + 2 * 3]);
+  assert.equal(crop.data[0], at(3, 2, 1));
+  assert.equal(crop.data[crop.data.length - 1], at(6, 5, 3));
+  const edge = cropToMask(volume, { dims, affine, frames: 1, data: mask }, 100);
+  assert.deepEqual(edge.dims, dims, "a margin past the grid is clipped");
+  assert.equal(cropToMask(volume, { dims, affine, frames: 1, data: new Float32Array(n) }, 2), null);
+});
+
+test("cropForSynthseg keeps SynthSeg's 32-voxel grid, its rescale, and the image when it fits", () => {
+  const dims = [208, 240, 256];
+  const affine = [[1, 0, 0, -100], [0, 1, 0, -120], [0, 0, 1, -110], [0, 0, 0, 1]];
+  const n = dims[0] * dims[1] * dims[2];
+  const data = Float32Array.from({ length: n }, (_, i) => (i * 7919) % 1000);
+  const mask = new Float32Array(n);
+  const at = (x, y, z) => x + dims[0] * (y + dims[1] * z);
+  for (let z = 60; z < 200; z++) for (let y = 40; y < 200; y++) for (let x = 30; x < 170; x++) mask[at(x, y, z)] = 1;
+  const volume = { dims, affine, frames: 1, data };
+  const crop = cropForSynthseg(volume, { dims, affine, frames: 1, data: mask });
+  for (const size of crop.dims) assert.equal(size % 32, 0, "whole blocks, so SynthSeg adds no padding");
+  assert.ok(crop.dims.reduce((a, b) => a * b) <= SYNTHSEG_MAX_VOXELS);
+  // The whole image is padded to 224×256×256 with 8, 8, 0 voxels before it: a voxel's padded place there
+  // (x + 8) and in the crop (x − start) agree modulo 32.
+  const start = [0, 1, 2].map((a) => crop.affine[a][3] - affine[a][3]);
+  assert.deepEqual(start.map((s, a) => ((s + [8, 8, 0][a]) % 32 + 32) % 32), [0, 0, 0]);
+  assert.ok(start.every((s, a) => s <= [30, 40, 60][a] && s + crop.dims[a] >= [170, 200, 200][a]), "the crop covers the mask's box");
+  const small = { dims: [100, 100, 100], affine, frames: 1, data: new Float32Array(1e6) };
+  assert.equal(cropForSynthseg(small, { ...small, data: new Float32Array(1e6).fill(1) }), small, "an image that fits is not cropped");
 });

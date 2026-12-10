@@ -4,13 +4,14 @@
 //
 // Known departures from nm_pipeline, kept here so the validation report can cite them:
 //   - susceptibility field from PyHySCO (reverse-PE b0) or SyN-SDC (T1), not topup or SynB0-DISCO;
+//   - in the browser, SynthSeg on a brain-sized crop (cropForSynthseg; CSF r 0.993–0.999 with mri_synthseg);
 //   - eddy currents and motion by shoreline; its mask is BET f=0.6 on the uncorrected first b0;
 //   - greedy-rs (neurodesk/webapps#1045 or later) in place of C++ Greedy and antsApplyTransforms:
 //     the same registration (a02's NMI rigid; a03's two-channel T1 + FA NCC affine and deformable
 //     stages with fixed and moving masks) and ITK's BSpline/Gaussian interpolators; GenericLabel is
 //     nearest neighbour.
 import { B0_THRESHOLD, firstB0, gradientText, padOddSlices, parseBvals, parseBvecs, parseGradients, peVector, planFits, roundToShells } from "./dwi.js";
-import { normalizeT1, reorientToStd } from "./t1.js";
+import { cropForSynthseg, normalizeT1, reorientToStd } from "./t1.js";
 import { centerOfMass, determinant3, frame, readVolume, selectFrames, spacing, voxelCount, withData, writeNifti } from "./volume.js";
 
 export { readVolume, writeNifti } from "./volume.js";
@@ -133,7 +134,15 @@ export async function runRawPipeline({ inputs, templates, tools, onStep = () => 
   const t1Norm = normalizeT1(t1Denoised, t1Mask);
   intermediate.t1_norm = t1Norm;
   const tissues = await step("t1-segment", async () => {
-    const posteriors = await tools.synthseg(f32(t1Denoised));
+    // In the browser SynthSeg's GPU buffer holds a brain-sized crop, not a whole head: tools that
+    // set synthsegMaxVoxels get cropForSynthseg's crop, which keeps SynthSeg's grid and rescale.
+    let input = t1Denoised;
+    if (tools.synthsegMaxVoxels) {
+      input = cropForSynthseg(t1Denoised, t1Mask, { maxVoxels: tools.synthsegMaxVoxels });
+      if (!input) throw new Error("The brain is too large for SynthSeg's GPU memory in this browser, even cropped.");
+      if (input !== t1Denoised) onLog(`SynthSeg on a ${input.dims.join("×")} crop around the brain (GPU memory)`);
+    }
+    const posteriors = await tools.synthseg(f32(input));
     // a01: each tissue map resampled linearly onto t1_reorient's grid.
     const out = {};
     for (const [name, key] of [["probGM", "gm"], ["probWM", "wm"], ["probCSF", "csf"]]) {

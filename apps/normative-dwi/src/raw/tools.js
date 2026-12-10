@@ -28,6 +28,7 @@ import noddiWasm from "@neurodesk/noddi/wasm?url";
 import { fitVolume } from "@neurodesk/noddi/fit-pool";
 import * as greedyGlue from "@neurodesk/greedy/wasm-single";
 import { a01N4Arguments, SYNTHSEG_OPTIONS } from "@neurodesk/normative-dwi/pipeline/settings";
+import { SYNTHSEG_MAX_VOXELS } from "@neurodesk/normative-dwi/pipeline/t1";
 import { readVolume, writeNifti } from "@neurodesk/normative-dwi/pipeline";
 import sdcPrior from "./sdc-prior.json";
 
@@ -96,6 +97,7 @@ export async function browserTools({ urls, onLog = () => {} }) {
 
   return {
     greedy,
+    synthsegMaxVoxels: SYNTHSEG_MAX_VOXELS,
     async synthstrip(volume) {
       ort.env.wasm.wasmPaths = { wasm: ortWasm, mjs: ortModule };
       ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1;
