@@ -36,18 +36,9 @@ export function selectFrames(volume, indices) {
   return withData(volume, out, indices.length);
 }
 
-/** The voxelwise mean of the given frames. */
-export function meanFrames(volume, indices) {
-  const n = voxelCount(volume);
-  const out = new Float32Array(n);
-  const sum = new Float64Array(n);
-  for (const k of indices) {
-    const offset = k * n;
-    for (let i = 0; i < n; i++) sum[i] += volume.data[offset + i];
-  }
-  for (let i = 0; i < n; i++) out[i] = sum[i] / indices.length;
-  return withData(volume, out);
-}
+/** The determinant of the top-left 3×3 of a matrix. */
+export const determinant3 = (a) =>
+  a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1]) - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0]) + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
 
 /** Voxel spacing (mm) along each axis. */
 export function spacing(affine) {
@@ -74,7 +65,7 @@ export function writeNifti(volume, { type = "float32" } = {}) {
   [qfac, ...pixdim, 1, 1, 1, 1].forEach((p, i) => view.setFloat32(76 + 4 * i, p, true));
   view.setFloat32(108, voxOffset, true);
   view.setFloat32(112, 1, true); // scl_slope
-  view.setUint8(123, 10 + 8); // xyzt_units: mm, s
+  view.setUint8(123, 2 | 8); // xyzt_units: NIFTI_UNITS_MM | NIFTI_UNITS_SEC
   view.setInt16(252, 1, true); // qform_code: scanner
   view.setInt16(254, 1, true); // sform_code: scanner
   quatern.forEach((q, i) => view.setFloat32(256 + 4 * i, q, true));
@@ -90,8 +81,7 @@ export function writeNifti(volume, { type = "float32" } = {}) {
 export function quaternion(affine) {
   const pixdim = spacing(affine);
   const r = [0, 1, 2].map((row) => [0, 1, 2].map((c) => affine[row][c] / pixdim[c]));
-  const det = r[0][0] * (r[1][1] * r[2][2] - r[1][2] * r[2][1]) - r[0][1] * (r[1][0] * r[2][2] - r[1][2] * r[2][0]) + r[0][2] * (r[1][0] * r[2][1] - r[1][1] * r[2][0]);
-  const qfac = det < 0 ? -1 : 1;
+  const qfac = determinant3(r) < 0 ? -1 : 1;
   if (qfac < 0) for (let row = 0; row < 3; row++) r[row][2] = -r[row][2];
   const trace = r[0][0] + r[1][1] + r[2][2] + 1;
   let a;

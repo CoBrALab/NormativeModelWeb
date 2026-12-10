@@ -1,6 +1,6 @@
 // The diffusion series' gradient table and the volume choices nm_pipeline makes from it
 // (src/lib/lib_dwi.sh, src/dwi/d01–d05), on plain arrays.
-import { selectFrames, voxelCount, withData } from "./volume.js";
+import { voxelCount } from "./volume.js";
 
 /** b ≤ this counts as b = 0 (NM_DWI_B0_THRESHOLD; nm_pipeline's "< 50" for shells, "≤" for eddy). */
 export const B0_THRESHOLD = 50;
@@ -14,15 +14,29 @@ export const NODDI_MIN_DIRECTIONS = 12;
 
 const numbers = (text) => text.trim().split(/\s+/).filter(Boolean).map(Number);
 
+/** FSL bval text → b-values; throws when it is empty or holds a value that is not a non-negative number. */
+export function parseBvals(text, name = "The bval file") {
+  const bvals = numbers(text);
+  if (!bvals.length) throw new Error(`${name} lists no b-values.`);
+  if (bvals.some((b) => !Number.isFinite(b) || b < 0)) throw new Error(`${name} has a value that is not a non-negative number.`);
+  return bvals;
+}
+
+/** FSL bvec text (3 rows, x, y, z) → [n][3]; throws unless it has 3 rows of `count` finite numbers. */
+export function parseBvecs(text, count, name = "The bvec file") {
+  const rows = text.trim().split("\n").map(numbers).filter((row) => row.length);
+  if (rows.length !== 3) throw new Error(`${name} has ${rows.length} rows; FSL's layout has 3 (x, y, z).`);
+  if (rows.some((row) => row.length !== count)) throw new Error(`${name} does not have ${count} values (one per volume) in every row.`);
+  if (rows.some((row) => row.some((v) => !Number.isFinite(v)))) throw new Error(`${name} has a value that is not a number.`);
+  return rows[0].map((_, k) => [rows[0][k], rows[1][k], rows[2][k]]);
+}
+
 /** FSL bval and bvec text → { bvals, bvecs: [n][3] }; throws on a mismatch with `frames`. */
 export function parseGradients(bvalText, bvecText, frames) {
-  const bvals = numbers(bvalText);
-  const rows = bvecText.trim().split("\n").map(numbers).filter((row) => row.length);
-  if (rows.length !== 3) throw new Error(`The bvec file has ${rows.length} rows; FSL's layout has 3 (x, y, z).`);
-  if (rows.some((row) => row.length !== bvals.length)) throw new Error("The bval and bvec files list different numbers of volumes.");
+  const bvals = parseBvals(bvalText);
+  const bvecs = parseBvecs(bvecText, bvals.length);
   if (frames !== undefined && bvals.length !== frames) throw new Error(`The series has ${frames} volumes but the gradient files list ${bvals.length}.`);
-  if (bvals.some((b) => !Number.isFinite(b) || b < 0)) throw new Error("The bval file has a value that is not a non-negative number.");
-  return { bvals, bvecs: bvals.map((_, k) => [rows[0][k], rows[1][k], rows[2][k]]) };
+  return { bvals, bvecs };
 }
 
 /** Shells as nm_dwi_detect_shells finds them: [{ b (rounded mean), count }], ascending. */
@@ -100,12 +114,6 @@ export function gradientText(bvals, bvecs, indices = bvals.map((_, k) => k)) {
   };
 }
 
-/** eddy's rotated bvecs text (3 rows) → [n][3]. */
-export function parseBvecs(text) {
-  const rows = text.trim().split("\n").map(numbers).filter((row) => row.length);
-  return rows[0].map((_, k) => [rows[0][k], rows[1][k], rows[2][k]]);
-}
-
 /**
  * d01's pad_if_odd: an odd slice count gets one empty slice below the first (fslroi from z = -1),
  * so the grid's origin moves down one slice. Even counts are returned unchanged.
@@ -131,13 +139,3 @@ export function peVector(code) {
   vector["ijk".indexOf(match[1])] = match[2] ? -1 : 1;
   return vector;
 }
-
-/** The first b0 of a series, as one frame. */
-export function firstB0Volume(volume, bvals) {
-  const k = firstB0(bvals);
-  if (k < 0) throw new Error(`The series has no volume with b < ${B0_THRESHOLD}.`);
-  return selectFrames(volume, [k]);
-}
-
-/** Frame 0 of a series with no gradient table (a b0-only reverse-PE image). */
-export const leadingFrame = (volume) => withData(volume, volume.data.slice(0, voxelCount(volume)));

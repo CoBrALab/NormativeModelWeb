@@ -16,6 +16,13 @@ import sys
 import nibabel as nib
 import numpy as np
 
+
+def finite_or_none(value):
+    """A float for JSON, or None (null) where it is not finite (r of a constant map)."""
+    value = float(value)
+    return value if np.isfinite(value) else None
+
+
 def load(path):
     img = nib.load(path)
     return np.asarray(img.dataobj, dtype=np.float64), img.affine
@@ -26,13 +33,16 @@ def same_grid(a, b):
 
 
 def stats(ours, ref, within):
+    within = within & np.isfinite(ours) & np.isfinite(ref)
     x, y = ours[within], ref[within]
     if x.size < 2:
         return {"n": int(x.size)}
     d = np.abs(x - y)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        r = np.corrcoef(x, y)[0, 1]
     return {
         "n": int(x.size),
-        "r": float(np.corrcoef(x, y)[0, 1]),
+        "r": finite_or_none(r),
         "median_abs": float(np.median(d)),
         "p95_abs": float(np.percentile(d, 95)),
         "mean_ours": float(x.mean()),
@@ -63,7 +73,10 @@ def main(argv):
     z_ours, z_ref = (argv[4], argv[5]) if len(argv) > 5 else (None, None)
     inter = os.path.join(run, "intermediate")
     rows = []
-    add = lambda r: r and rows.append(r)
+
+    def add(r):
+        if r:
+            rows.append(r)
 
     # T1 (a01): masks and maps on t1_reorient's grid.
     add(row("t1_mask_nocsf", f"{inter}/t1_mask_nocsf.nii.gz", f"{nm}/anat/t1/t1_mask_nocsf.nii.gz", kind="mask"))
@@ -95,9 +108,10 @@ def main(argv):
         if "dice" in r:
             print(f"{r['name']:22s} dice {r['dice']:.3f}  voxels ours {r['voxels_ours']:>8d} ref {r['voxels_ref']:>8d}")
         elif "r" in r:
-            print(f"{r['name']:22s} n {r['n']:>8d}  r {r['r']:.3f}  median|d| {r['median_abs']:.4g}  p95|d| {r['p95_abs']:.4g}  mean {r['mean_ours']:.4g} vs {r['mean_ref']:.4g}")
+            rho = "  nan" if r["r"] is None else f"{r['r']:.3f}"
+            print(f"{r['name']:22s} n {r['n']:>8d}  r {rho}  median|d| {r['median_abs']:.4g}  p95|d| {r['p95_abs']:.4g}  mean {r['mean_ours']:.4g} vs {r['mean_ref']:.4g}")
     with open(os.path.join(run, "compare.json"), "w") as f:
-        json.dump({"rows": rows}, f, indent=2)
+        json.dump({"rows": rows}, f, indent=2, allow_nan=False)
 
 
 if __name__ == "__main__":

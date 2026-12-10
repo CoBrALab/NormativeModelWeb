@@ -3,8 +3,8 @@
 // validation/raw-pipeline.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { detectShells, padOddSlices, parseGradients, planFits, roundToShells, volumesOf } from "../src/pipeline/dwi.js";
-import { comInit, maskedPercentile } from "../src/pipeline/index.js";
+import { detectShells, padOddSlices, parseBvals, parseBvecs, parseGradients, planFits, roundToShells, volumesOf } from "../src/pipeline/dwi.js";
+import { comInit, maskedPercentile, runRawPipeline, STEPS } from "../src/pipeline/index.js";
 import { histogramQuantile, normalizeT1, reorientToStd } from "../src/pipeline/t1.js";
 import { readVolume, toWorld, writeNifti } from "../src/pipeline/volume.js";
 
@@ -49,6 +49,16 @@ test("gradient files are checked against each other and the series", () => {
   assert.throws(() => parseGradients("0 1000", "0 1\n0 0\n", 2), /3 \(x, y, z\)/);
   assert.throws(() => parseGradients("0 1000", "0 1\n0 0\n0 0\n", 3), /3 volumes but the gradient files list 2/);
   assert.deepEqual(parseGradients("0 1000\n", "0 1\n0 0\n0 0\n", 2).bvecs, [[0, 0, 0], [1, 0, 0]]);
+  assert.throws(() => parseGradients("0 1000", "0 x\n0 0\n0 0\n", 2), /not a number/);
+  assert.throws(() => parseGradients("0 1000", "0 1\n0 0\n0\n", 2), /2 values \(one per volume\)/);
+});
+
+test("b-value text must list non-negative numbers; bvec rows must match the count", () => {
+  assert.throws(() => parseBvals("  \n"), /lists no b-values/);
+  assert.throws(() => parseBvals("0 nan"), /not a non-negative number/);
+  assert.throws(() => parseBvals("0 -5"), /not a non-negative number/);
+  assert.deepEqual(parseBvals("0 1000 2000\n"), [0, 1000, 2000]);
+  assert.throws(() => parseBvecs("1 0\n0 1\n0 0\n", 3), /3 values/);
 });
 
 const AFFINE = [[-2, 0, 0, 100], [0, 2, 0, -50], [0, 0, 2, -30], [0, 0, 0, 1]];
@@ -86,6 +96,18 @@ test("reorienting to standard keeps handedness and moves no voxel in world space
   assert.ok(rpi.affine[0][0] > 0 && rpi.affine[1][1] > 0 && rpi.affine[2][2] > 0);
 });
 
+test("reorienting compares direction cosines, so an oblique anisotropic image keeps its axes", () => {
+  // 0.5 × 0.5 × 4 mm, tilted 20° about A: the 4 mm column's x entry (4 sin 20° = 1.37) is larger
+  // than the 0.5 mm column's (0.5 cos 20° = 0.47), but the 0.5 mm axis is the one that runs along x.
+  const [c, s] = [Math.cos(Math.PI / 9), Math.sin(Math.PI / 9)];
+  const affine = [[0.5 * c, 0, 4 * s, -40], [0, 0.5, 0, -50], [-0.5 * s, 0, 4 * c, -20], [0, 0, 0, 1]];
+  const volume = { dims: [4, 3, 2], affine, frames: 1, data: Float32Array.from({ length: 24 }, (_, i) => i) };
+  assert.equal(reorientToStd(volume), volume);
+  // The same image stored z, y, x: brought back to x, y, z.
+  const swapped = { ...volume, dims: [2, 3, 4], affine: affine.map((row) => [row[2], row[1], row[0], row[3]]) };
+  assert.deepEqual(reorientToStd(swapped).dims, [4, 3, 2]);
+});
+
 test("ITK's histogram quantile interpolates within the bin, from either end", () => {
   const values = Array.from({ length: 1000 }, (_, i) => i);
   assert.ok(Math.abs(histogramQuantile(values, 0.005, 100, 0, 999) - 5) < 0.1);
@@ -105,6 +127,15 @@ test("t1_norm clips to the masked quantiles and rescales the whole image to 0–
   assert.ok(out.data[996] < 100);
 });
 
+test("t1_norm of a constant brain is finite: every quantile is the one value", () => {
+  assert.equal(histogramQuantile([7, 7, 7], 0.005, 256, 7, 7), 7);
+  assert.equal(histogramQuantile([7, 7, 7], 0.995, 256, 7, 7), 7);
+  const volume = { dims: [2, 2, 2], affine: AFFINE, frames: 1, data: Float32Array.from([7, 7, 7, 7, 0, 0, 3, 9]) };
+  const mask = { ...volume, data: Float32Array.from([1, 1, 1, 1, 0, 0, 0, 0]) };
+  const out = normalizeT1(volume, mask);
+  assert.deepEqual([...out.data], Array(8).fill(0));
+});
+
 test("NIfTI round trip keeps geometry and voxels; the qform agrees with the sform", async () => {
   const affine = [[-0.9, 0.1, 0, 90], [0.1, 0.9, 0, -126], [0, 0, 1.1, -72], [0, 0, 0, 1]];
   const volume = { dims: [3, 2, 2], affine, frames: 2, data: Float32Array.from({ length: 24 }, (_, i) => i / 3) };
@@ -115,6 +146,13 @@ test("NIfTI round trip keeps geometry and voxels; the qform agrees with the sfor
   for (let r = 0; r < 3; r++) for (let c = 0; c < 4; c++) assert.ok(Math.abs(back.affine[r][c] - affine[r][c]) < 1e-5);
   const mask = await readVolume(writeNifti({ ...volume, frames: 1, data: Float32Array.from({ length: 12 }, (_, i) => i % 2) }, { type: "uint8" }));
   assert.deepEqual([...mask.data], Array.from({ length: 12 }, (_, i) => i % 2));
+  // readVolume prefers the sform: with sform_code 0 it reads the qform alone, which must agree.
+  const bytes = writeNifti(volume);
+  const header = new DataView(bytes.buffer);
+  assert.equal(header.getUint8(123), 2 | 8, "xyzt_units: mm and s");
+  header.setInt16(254, 0, true);
+  const fromQform = await readVolume(bytes);
+  for (let r = 0; r < 3; r++) for (let c = 0; c < 4; c++) assert.ok(Math.abs(fromQform.affine[r][c] - affine[r][c]) < 1e-5, `qform [${r}][${c}]`);
 });
 
 test("the registration start translates the fixed mask's centre onto the moving mask's", () => {
@@ -129,4 +167,126 @@ test("nm_denoise's p99 is numpy's linear percentile of |x| in the mask", () => {
   const values = Float32Array.from({ length: 101 }, (_, i) => (i % 2 ? -i : i));
   assert.equal(maskedPercentile(values, new Uint8Array(101).fill(1), 99), 99);
   assert.equal(maskedPercentile(values, new Uint8Array(101), 99), 0);
+});
+
+// --- runRawPipeline with mocked tools ---
+
+const RAS = [[2, 0, 0, -6], [0, 2, 0, -6], [0, 0, 2, -4], [0, 0, 0, 1]];
+const grid = (dims, affine, fill, frames = 1) => ({ dims, affine, frames, data: new Float32Array(dims[0] * dims[1] * dims[2] * frames).fill(fill) });
+/** A NIfTI on the grid of NIfTI `bytes` (writeNifti's header: dims at 42, srow at 280), every voxel `fill`. */
+function onGridOf(bytes, fill = 1) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset);
+  const dims = [0, 1, 2].map((a) => view.getInt16(42 + 2 * a, true));
+  const affine = [0, 1, 2].map((r) => [0, 1, 2, 3].map((c) => view.getFloat32(280 + 16 * r + 4 * c, true)));
+  return writeNifti(grid(dims, [...affine, [0, 0, 0, 1]], fill));
+}
+
+/** One-shell inputs (b0 ×2, b1000 ×6), and tools that return plausible volumes and count their calls. */
+function mockRun(overrides = {}) {
+  const t1 = grid([8, 8, 8], [[1, 0, 0, -4], [0, 1, 0, -4], [0, 0, 1, -4], [0, 0, 0, 1]], 0);
+  t1.data.forEach((_, i) => (t1.data[i] = 10 + (i % 17)));
+  const bvals = [0, 0, ...Array(6).fill(1000)];
+  const directions = [[1, 0, 0], [0, 1, 0], [0, 0, 1], [0.7071, 0.7071, 0], [0.7071, 0, 0.7071], [0, 0.7071, 0.7071]];
+  const bvecRows = [0, 1, 2].map((a) => [0, 0, ...directions.map((d) => d[a])].join(" ")).join("\n");
+  const dwi = grid([6, 6, 4], RAS, 100, bvals.length);
+  const template = writeNifti(grid([5, 5, 5], RAS, 1));
+  const calls = {};
+  const count = (name, value) => (...args) => {
+    calls[name] = (calls[name] ?? 0) + 1;
+    return typeof value === "function" ? value(...args) : value;
+  };
+  class RegistrationChannels {
+    add_channel() {}
+    set_fixed_mask() {}
+    set_moving_mask() {}
+    register_affine() {
+      return "1 0 0 0\n0 1 0 0\n0 0 1 0\n0 0 0 1\n";
+    }
+    register_svf() {
+      return { forward: new Uint8Array(0) };
+    }
+  }
+  const tools = {
+    greedy: {
+      RegistrationChannels,
+      reslice_affine_options: count("reslice", (fixed) => onGridOf(fixed)),
+      reslice_affine_interpolated: count("reslice", (fixed) => onGridOf(fixed)),
+      reslice_warp_affine_interpolated: count("reslice", (fixed) => onGridOf(fixed)),
+      register_rigid_masked_wasm: count("rigid", "1 0 0 0\n0 1 0 0\n0 0 1 0\n0 0 0 1\n"),
+    },
+    synthstrip: count("synthstrip", (volume) => Float32Array.from(volume.data, (_, i) => (i % 8 > 1 && i % 8 < 6 ? 1 : 0))),
+    n4: count("n4", async (image) => image),
+    denoise: count("denoise", async (image) => image),
+    synthseg: count("synthseg", async (image) => ({ gm: onGridOf(image, 0.3), wm: onGridOf(image, 0.4), csf: onGridOf(image, 0.3) })),
+    bet: count("bet", async (volume) => new Float32Array(volume.dims[0] * volume.dims[1] * volume.dims[2]).fill(1)),
+    fieldFromReverse: count("fieldFromReverse", async () => new Float32Array(6 * 6 * 4)),
+    fieldFromT1: count("fieldFromT1", async () => new Float32Array(6 * 6 * 4)),
+    shoreline: count("shoreline", async ({ files }) => ({ "out.nii": files["dwi.nii"] })),
+    fitDti: count("fitDti", async ({ mask }) => ({ FA: new Float32Array(mask.length).fill(0.5), MD: new Float32Array(mask.length).fill(0.001) })),
+    fitNoddi: count("fitNoddi", async () => {
+      throw new Error("NODDI on one shell");
+    }),
+  };
+  const inputs = {
+    t1: writeNifti(t1),
+    dwi: writeNifti(dwi),
+    bval: `${bvals.join(" ")}\n`,
+    bvec: `${bvecRows}\n`,
+    phaseEncodingDirection: "j",
+    totalReadoutTime: 0.05,
+    correction: "none",
+    ...overrides,
+  };
+  const templates = { t1: template, fa: template, t1_2mm: template, mask: template };
+  return { inputs, templates, tools, calls, dwi };
+}
+
+test("runRawPipeline checks every input before the first tool runs", async () => {
+  const run = (overrides) => {
+    const { inputs, templates, tools, calls } = mockRun(overrides);
+    return { calls, done: runRawPipeline({ inputs, templates, tools }) };
+  };
+  for (const [overrides, message] of [
+    [{ correction: undefined }, /"undefined" is not one of reverse, syn, none/],
+    [{ correction: "pyhysco" }, /"pyhysco" is not one of/],
+    [{ correction: "syn", totalReadoutTime: undefined }, /total readout time/],
+    [{ phaseEncodingDirection: "y" }, /not one of i, i-, j, j-, k, k-/],
+    [{ correction: "reverse" }, /needs the reverse-PE image/],
+  ]) {
+    const { calls, done } = run(overrides);
+    await assert.rejects(done, message);
+    assert.deepEqual(calls, {});
+  }
+  const reverse = (affine, bval) => run({ correction: "reverse", reverseB0: writeNifti(grid([6, 6, 4], affine, 50)), ...(bval === undefined ? {} : { reverseBval: bval }) });
+  const shifted = RAS.map((row, r) => (r === 0 ? [row[0], row[1], row[2], row[3] + 1] : row));
+  for (const [affine, bval, message] of [
+    [shifted, undefined, /not on the series' grid/],
+    [RAS, "   \n", /reverse-PE image's bval file lists no b-values/],
+    [RAS, "nan", /not a non-negative number/],
+    [RAS, "1000", /no volume with b < 50/],
+    [RAS, "0 0", /has 1 volumes but its bval file lists 2/],
+  ]) {
+    const { calls, done } = reverse(affine, bval);
+    await assert.rejects(done, message);
+    assert.deepEqual(calls, {});
+  }
+});
+
+test("runRawPipeline on one shell fits DTI only and gives FA and MD in UK Biobank space", async () => {
+  const { inputs, templates, tools, calls } = mockRun();
+  const steps = [];
+  const result = await runRawPipeline({ inputs, templates, tools, onStep: (id, state) => state === "done" && steps.push(id) });
+  assert.deepEqual(steps, STEPS.map((s) => s.id));
+  assert.match(result.plan.noddiError, /two shells/);
+  assert.deepEqual(Object.keys(result.maps).sort(), ["FA", "MD", "mask", "probCSF", "probWM", "t1"]);
+  for (const map of Object.values(result.maps)) assert.deepEqual(map.dims, [5, 5, 5]);
+  assert.equal(calls.fitNoddi, undefined);
+  assert.equal(calls.fieldFromReverse, undefined);
+  assert.equal(calls.fieldFromT1, undefined);
+  assert.equal(result.intermediate.field_hz, undefined);
+  // With a reverse-PE b0 on the series' grid, PyHySCO's field goes to shoreline.
+  const withReverse = mockRun({ correction: "reverse", reverseB0: writeNifti(grid([6, 6, 4], RAS, 50)), reverseBval: "0\n" });
+  const corrected = await runRawPipeline(withReverse);
+  assert.equal(withReverse.calls.fieldFromReverse, 1);
+  assert.deepEqual(corrected.intermediate.field_hz.dims, [6, 6, 4]);
 });

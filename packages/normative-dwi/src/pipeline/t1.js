@@ -1,9 +1,6 @@
 // The T1 steps of nm_pipeline's a01_preprocess_t1.sh that are arithmetic, not tools: the
 // reorientation to standard and t1_norm (TruncateImageIntensity, then RescaleImage 0 100).
-import { voxelCount, withData } from "./volume.js";
-
-const determinant3 = (a) =>
-  a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1]) - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0]) + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
+import { determinant3, spacing, voxelCount, withData } from "./volume.js";
 
 /**
  * fslreorient2std: the same voxels permuted and flipped (no interpolation) so the axes run
@@ -11,13 +8,17 @@ const determinant3 = (a) =>
  */
 export function reorientToStd(volume) {
   const { dims, affine } = volume;
-  // For each output axis (world x, y, z), the input axis most aligned with it.
+  // For each output axis (world x, y, z), the input axis most aligned with it: compared on unit
+  // direction cosines, so a long voxel axis tilted towards a world axis does not outrank a short
+  // one that runs along it.
+  const step = spacing(affine);
+  const cosine = (world, c) => Math.abs(affine[world][c]) / step[c];
   const used = new Set();
   const source = [0, 1, 2].map((world) => {
     let best = -1;
     for (let c = 0; c < 3; c++) {
       if (used.has(c)) continue;
-      if (best < 0 || Math.abs(affine[world][c]) > Math.abs(affine[world][best])) best = c;
+      if (best < 0 || cosine(world, c) > cosine(world, best)) best = c;
     }
     used.add(best);
     return best;
@@ -63,6 +64,8 @@ export function reorientToStd(volume) {
  * bin, searched from the low end for p < 0.5 and from the high end otherwise.
  */
 export function histogramQuantile(values, p, bins, min, max) {
+  // One value only: every bin has zero width, and every quantile is that value.
+  if (!(max > min)) return min;
   const width = (max - min) / bins;
   const counts = new Float64Array(bins);
   for (const v of values) counts[Math.min(bins - 1, Math.max(0, Math.floor((v - min) / width)))]++;
@@ -130,6 +133,3 @@ export function normalizeT1(volume, mask, { lower = 0.005, upper = 0.995, bins =
   for (let i = 0; i < n; i++) out[i] = (out[i] - outMin) * scale;
   return withData(volume, out);
 }
-
-/** a01's tissue grouping of SynthSeg's posteriors (TISSUE_GROUPS in @neurodesk/synthseg agrees). */
-export const TISSUES = Object.freeze(["GM", "WM", "CSF"]);

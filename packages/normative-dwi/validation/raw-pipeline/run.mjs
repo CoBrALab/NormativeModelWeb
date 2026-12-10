@@ -18,10 +18,17 @@ if (!session || !output) {
 }
 const templatesDir = process.env.NM_UKB_TEMPLATES ?? fileURLToPath(new URL("../../../../../nm_pipeline/templates/UKB", import.meta.url));
 
-const anat = await readdir(join(session, "anat"));
-const dwiFiles = await readdir(join(session, "dwi"));
+const fail = (message) => {
+  console.error(`run.mjs: ${message}`);
+  process.exit(1);
+};
+const list = (dir) => readdir(join(session, dir)).catch(() => fail(`${join(session, dir)} cannot be read.`));
+const anat = await list("anat");
+const dwiFiles = await list("dwi");
 const t1Name = anat.find((n) => /_T1w\.nii(\.gz)?$/.test(n));
+if (!t1Name) fail(`no *_T1w.nii[.gz] in ${join(session, "anat")}.`);
 const series = dwiFiles.filter((n) => /_dwi\.nii(\.gz)?$/.test(n)).map((n) => n.replace(/\.nii(\.gz)?$/, ""));
+if (!series.length) fail(`no *_dwi.nii[.gz] in ${join(session, "dwi")}.`);
 // The main series is the one with more volumes (its bval lists more values).
 const counts = await Promise.all(series.map(async (s) => (await readFile(join(session, "dwi", `${s}.bval`), "utf8")).trim().split(/\s+/).length));
 const order = series.map((s, i) => [s, counts[i]]).sort((a, b) => b[1] - a[1]).map(([s]) => s);

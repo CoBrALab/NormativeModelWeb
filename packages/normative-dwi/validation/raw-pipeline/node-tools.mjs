@@ -3,12 +3,15 @@
 // tools on Web Workers. Models come from each package's own cache (downloadModels()).
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { availableParallelism, tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 
 const VENDOR = new URL("../../../../vendor/webapps/packages/", import.meta.url);
 const pkg = (path) => new URL(path, VENDOR);
 const load = (path) => import(pkg(path).href);
+/** A directory given in the environment, as a file: URL ending in "/" (relative paths and any characters). */
+const dirUrl = (dir) => pathToFileURL(`${resolve(dir)}/`).href;
 
 /** N4 exactly as a01 calls it: -x mask -s 4 -b [200] -c [50x50x50x50,1e-7]. */
 export function a01N4Arguments({ input, weight, corrected, bias }) {
@@ -26,7 +29,7 @@ export async function nodeTools({ threads = availableParallelism(), onLog = () =
   const { default: createN4Module } = await load("n4/wasm/n4-bias.mjs");
   const { loadDenoise } = await load("ants-denoise/src/node.js");
   // SYNTHSEG_DIR: another synthseg package (e.g. a locally patched copy).
-  const synthsegDir = process.env.SYNTHSEG_DIR ? `file://${process.env.SYNTHSEG_DIR.replace(/\/?$/, "/")}` : pkg("synthseg/").href;
+  const synthsegDir = process.env.SYNTHSEG_DIR ? dirUrl(process.env.SYNTHSEG_DIR) : pkg("synthseg/").href;
   const synthseg = await import(new URL("src/node.js", synthsegDir).href);
   const { outputNames } = await import(new URL("src/results.js", synthsegDir).href);
   const { loadSdc } = await load("sdc/src/wasm.js");
@@ -37,7 +40,7 @@ export async function nodeTools({ threads = availableParallelism(), onLog = () =
   const { loadNoddi } = await load("noddi/src/wasm.js");
   const { runNiimath } = await load("dwi2trx/src/node-runner.js");
   // GREEDY_DIR: another greedy package (e.g. a neurodesk/webapps checkout newer than the vendored tag).
-  const { loadGreedySingleThread } = await import(process.env.GREEDY_DIR ? new URL("src/single.js", `file://${process.env.GREEDY_DIR.replace(/\/?$/, "/")}`).href : pkg("greedy/src/single.js").href);
+  const { loadGreedySingleThread } = await import(new URL("src/single.js", process.env.GREEDY_DIR ? dirUrl(process.env.GREEDY_DIR) : pkg("greedy/")).href);
   const { readVolume, writeNifti } = await import("../../src/pipeline/volume.js");
 
   const nocsfModel = await readFile(join(brainExtraction.defaultCacheDir(), SYNTHSTRIP_NOCSF_MODEL.filename));
@@ -121,7 +124,7 @@ export async function nodeTools({ threads = availableParallelism(), onLog = () =
     // SyN-SDC (sdcflows' fieldmap-less correction) with the T1; the field in Hz on the series' grid.
     // SDC_DIR: another sdc package (e.g. a webapps branch); SDC_REGISTRATION: 'ants' (default) or 'greedy'.
     async fieldFromT1({ dwi, bval, bvec, t1, t1Mask, phaseEncodingDirection, totalReadoutTime }) {
-      const sdcDir = process.env.SDC_DIR ? `file://${process.env.SDC_DIR.replace(/\/?$/, "/")}` : pkg("sdc/").href;
+      const sdcDir = process.env.SDC_DIR ? dirUrl(process.env.SDC_DIR) : pkg("sdc/").href;
       const sdcLoad = (path) => import(new URL(path, sdcDir).href);
       const syn = await sdcLoad("src/syn/node.js");
       const { correctSusceptibility } = await sdcLoad("src/syn/pipeline.js");
@@ -133,7 +136,8 @@ export async function nodeTools({ threads = availableParallelism(), onLog = () =
         ...(process.env.SDC_REGISTRATION ? { registration: process.env.SDC_REGISTRATION } : {}),
         phaseEncodingDirection, totalReadoutTime,
         runtime: await syn.nodeRuntime({ workers: Math.min(threads, 8) }),
-        onProgress: (fraction, message) => message && onLog(`SyN-SDC: ${message}`),
+        // The sdc package reports { stage, done?, total? }: log each stage once, and its count when done.
+        onProgress: ({ stage, done, total }) => (!total || done === total) && onLog(`SyN-SDC: ${stage}${total ? ` ${done}/${total}` : ""}`),
       });
       const field = await readVolume(result.files[sdcNames("dwi.nii").field]);
       return field.data;

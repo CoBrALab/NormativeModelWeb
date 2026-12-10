@@ -9,9 +9,9 @@
 //     the same registration (a02's NMI rigid; a03's two-channel T1 + FA NCC affine and deformable
 //     stages with fixed and moving masks) and ITK's BSpline/Gaussian interpolators; GenericLabel is
 //     nearest neighbour.
-import { B0_THRESHOLD, firstB0, gradientText, padOddSlices, parseBvecs, parseGradients, peVector, planFits, roundToShells } from "./dwi.js";
+import { B0_THRESHOLD, firstB0, gradientText, padOddSlices, parseBvals, parseBvecs, parseGradients, peVector, planFits, roundToShells } from "./dwi.js";
 import { normalizeT1, reorientToStd } from "./t1.js";
-import { centerOfMass, frame, readVolume, selectFrames, spacing, voxelCount, withData, writeNifti } from "./volume.js";
+import { centerOfMass, determinant3, frame, readVolume, selectFrames, spacing, voxelCount, withData, writeNifti } from "./volume.js";
 
 export { readVolume, writeNifti } from "./volume.js";
 
@@ -30,6 +30,10 @@ export const STEPS = Object.freeze([
 ]);
 
 const MARKER_MAPS = Object.freeze(["FA", "MD", "ICVF", "OD"]);
+/** The susceptibility corrections: from a reverse-PE b0 (PyHySCO), from the T1 (SyN-SDC), or none. */
+export const CORRECTIONS = Object.freeze(["reverse", "syn", "none"]);
+/** How far (mm) the reverse-PE image's affine may stray from the series' before it counts as another grid. */
+const GRID_TOLERANCE = 1e-3;
 const MATRIX_IDENTITY = "1 0 0 0\n0 1 0 0\n0 0 1 0\n0 0 0 1\n";
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -72,13 +76,13 @@ export async function nmDenoise(volume, mask, denoise) {
 }
 
 /**
- * Runs the whole pipeline.
+ * Runs the whole pipeline. Every input is checked before the first tool runs.
  * @param inputs.t1 NIfTI bytes
  * @param inputs.dwi NIfTI bytes; inputs.bval, inputs.bvec FSL text
  * @param inputs.phaseEncodingDirection BIDS code (i, i-, j, j-, k, k-); inputs.totalReadoutTime s
- * @param inputs.reverseB0 optional NIfTI bytes: the reverse-PE image (its first b0 is used)
- * @param inputs.reverseBval optional bval text for the reverse image
- * @param inputs.correction "reverse" | "syn" | "none"
+ * @param inputs.reverseB0 NIfTI bytes of the reverse-PE image on the series' grid, for "reverse" (its first b0 is used)
+ * @param inputs.reverseBval optional bval text for the reverse image (without it, its frame 0 is taken as the b0)
+ * @param inputs.correction required: "reverse" | "syn" | "none" (CORRECTIONS)
  * @param templates { t1 (1 mm), fa (1 mm), t1_2mm, mask } NIfTI bytes of the UKB templates
  * @param tools the injected tools (see validation/raw-pipeline/node-tools.mjs for one set)
  * @returns { maps: {FA, MD, ICVF, ISOVF, OD, probCSF, probWM, mask} volumes in UKB 2 mm space,
@@ -98,6 +102,24 @@ export async function runRawPipeline({ inputs, templates, tools, onStep = () => 
     return result;
   };
   const greedy = tools.greedy;
+
+  // --- Inputs: every check before the first tool runs ---
+  if (!CORRECTIONS.includes(inputs.correction)) throw new Error(`Susceptibility correction "${inputs.correction}" is not one of ${CORRECTIONS.join(", ")}.`);
+  const pe = inputs.phaseEncodingDirection;
+  const readout = inputs.totalReadoutTime;
+  peVector(pe);
+  if (inputs.correction !== "none" && !(readout > 0)) throw new Error("Give the series' total readout time in seconds.");
+  const raw = await readVolume(inputs.dwi);
+  const { bvals, bvecs } = parseGradients(inputs.bval, inputs.bvec, raw.frames);
+  const plan = planFits(bvals);
+  onLog(`shells: ${plan.shells.map((s) => `b=${s.b}×${s.count}`).join(", ")}; DTI on b=${plan.b0}+${plan.dtiShell}; ${plan.noddiError ?? `NODDI on b=${plan.b0}+${plan.noddiShells.join("+")}`}`);
+  const dwi = padOddSlices(raw);
+  const b0 = selectFrames(dwi, [firstB0(bvals)]);
+  let reverseB0 = null;
+  if (inputs.correction === "reverse") {
+    if (!inputs.reverseB0) throw new Error("Reverse-PE correction needs the reverse-PE image.");
+    reverseB0 = reverseFirstB0(await readVolume(inputs.reverseB0), inputs.reverseBval, dwi);
+  }
 
   // --- T1 (a01) ---
   const t1 = reorientToStd(await readVolume(inputs.t1));
@@ -123,27 +145,9 @@ export async function runRawPipeline({ inputs, templates, tools, onStep = () => 
   Object.assign(intermediate, { synthseg_probGM: tissues.probGM, synthseg_probWM: tissues.probWM, synthseg_probCSF: tissues.probCSF });
 
   // --- DWI (d01–d05) ---
-  const raw = await readVolume(inputs.dwi);
-  const { bvals, bvecs } = parseGradients(inputs.bval, inputs.bvec, raw.frames);
-  const plan = planFits(bvals);
-  onLog(`shells: ${plan.shells.map((s) => `b=${s.b}×${s.count}`).join(", ")}; DTI on b=${plan.b0}+${plan.dtiShell}; ${plan.noddiError ?? `NODDI on b=${plan.b0}+${plan.noddiShells.join("+")}`}`);
-  const dwi = padOddSlices(raw);
-  const b0 = selectFrames(dwi, [firstB0(bvals)]);
-  const pe = inputs.phaseEncodingDirection;
-  const readout = inputs.totalReadoutTime;
-  peVector(pe);
-  if (inputs.correction !== "none" && !(readout > 0)) throw new Error("Give the series' total readout time in seconds.");
-
   const field = await step("dwi-field", async () => {
     if (inputs.correction === "reverse") {
-      if (!inputs.reverseB0) throw new Error("Reverse-PE correction needs the reverse-PE image.");
-      const reverse = padOddSlices(await readVolume(inputs.reverseB0));
-      if (reverse.dims.some((d, a) => d !== dwi.dims[a])) throw new Error("The reverse-PE image is not on the series' grid.");
-      const reverseBvals = inputs.reverseBval ? inputs.reverseBval.trim().split(/\s+/).map(Number) : null;
-      if (reverseBvals && reverseBvals.length !== reverse.frames) throw new Error(`The reverse-PE image has ${reverse.frames} volumes but its bval file lists ${reverseBvals.length}.`);
-      const k = reverseBvals ? firstB0(reverseBvals) : 0;
-      if (k < 0) throw new Error(`The reverse-PE image has no volume with b < ${B0_THRESHOLD}.`);
-      return withData(dwi, await tools.fieldFromReverse({ image1: b0.data, image2: frame(reverse, k).data.slice(), dims: dwi.dims, voxel: spacing(dwi.affine), phaseEncodingDirection: pe, totalReadoutTime: readout }));
+      return withData(dwi, await tools.fieldFromReverse({ image1: b0.data, image2: reverseB0.data, dims: dwi.dims, voxel: spacing(dwi.affine), phaseEncodingDirection: pe, totalReadoutTime: readout }));
     }
     if (inputs.correction === "syn") {
       return withData(dwi, await tools.fieldFromT1({ dwi: f32(dwi), bval: inputs.bval, bvec: inputs.bvec, t1: f32(t1N4), t1Mask: writeNifti(t1Mask, { type: "uint8" }), phaseEncodingDirection: pe, totalReadoutTime: readout }));
@@ -158,7 +162,7 @@ export async function runRawPipeline({ inputs, templates, tools, onStep = () => 
     const text = gradientText(bvals, bvecs);
     const vector = peVector(pe);
     // acqp in FSL's voxel axes: x reversed when the affine has a positive determinant (dwicorrect's acqpRow).
-    if (vector[0] && determinant(dwi.affine) > 0) vector[0] = -vector[0];
+    if (vector[0] && determinant3(dwi.affine) > 0) vector[0] = -vector[0];
     const files = {
       "dwi.nii": f32(dwi),
       "mask.nii": writeNifti(eddyMask, { type: "uint8" }),
@@ -175,7 +179,7 @@ export async function runRawPipeline({ inputs, templates, tools, onStep = () => 
     }
     const outputs = await tools.shoreline({ files, args });
     const series = await readVolume(outputs["out.nii.gz"] ?? outputs["out.nii"]);
-    const rotated = outputs["out.rotated_bvecs"] ? parseBvecs(decoder.decode(outputs["out.rotated_bvecs"])) : bvecs;
+    const rotated = outputs["out.rotated_bvecs"] ? parseBvecs(decoder.decode(outputs["out.rotated_bvecs"]), bvals.length, "shoreline's rotated bvecs") : bvecs;
     return { series, bvecs: rotated, log: outputs["out.log"] ? decoder.decode(outputs["out.log"]) : "" };
   });
 
@@ -286,6 +290,17 @@ export async function faInT1(fa, rigid, t1, t1Mask, tools) {
   return withData(t1, Float32Array.from(at1.data, (v, i) => (v > 0 ? v : 0) * t1Mask.data[i]));
 }
 
-function determinant(a) {
-  return a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1]) - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0]) + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
+/**
+ * The reverse-PE image's first b0 (frame 0 without a bval text), padded as the series is. Throws
+ * unless it is on the series' grid (dims and affine) and its bval text, when given, fits it.
+ */
+export function reverseFirstB0(reverseRaw, bvalText, dwi) {
+  const reverse = padOddSlices(reverseRaw);
+  const sameGrid = reverse.dims.every((d, a) => d === dwi.dims[a]) && reverse.affine.every((row, r) => row.every((v, c) => Math.abs(v - dwi.affine[r][c]) <= GRID_TOLERANCE));
+  if (!sameGrid) throw new Error("The reverse-PE image is not on the series' grid (its dimensions or orientation differ).");
+  const bvals = bvalText == null ? null : parseBvals(bvalText, "The reverse-PE image's bval file");
+  if (bvals && bvals.length !== reverse.frames) throw new Error(`The reverse-PE image has ${reverse.frames} volumes but its bval file lists ${bvals.length}.`);
+  const k = bvals ? firstB0(bvals) : 0;
+  if (k < 0) throw new Error(`The reverse-PE image has no volume with b < ${B0_THRESHOLD}.`);
+  return withData(dwi, frame(reverse, k).data.slice());
 }
