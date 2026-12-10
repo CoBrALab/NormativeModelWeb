@@ -49,6 +49,8 @@ export interface RawResult {
   /** UK Biobank-space maps (FA, MD, ICVF, ISOVF, OD, probCSF, probWM, mask, t1) as NIfTI bytes. */
   maps: Record<string, Uint8Array>;
   timings: Record<string, number>;
+  /** With ?keepIntermediate: every intermediate (NIfTI bytes, or transform text), for validation. */
+  intermediate?: Record<string, Uint8Array | string>;
 }
 
 /** The templates the app ships with. */
@@ -84,10 +86,12 @@ function urls() {
  * Settings for testing only, from the page URL: ?synthsegVoxelSize=1.5 runs SynthSeg at a coarser
  * voxel size, for devices whose GPU buffers are too small at 1 mm (software WebGPU on a cluster).
  * The tissue maps then differ from nm_pipeline's, so the app never sets it itself.
+ * ?keepIntermediate returns every intermediate, which the page saves for comparison with Node.
  */
 function testSettings() {
-  const size = Number(new URLSearchParams(location.search).get("synthsegVoxelSize"));
-  return size >= 1 && size <= 3 ? { synthsegVoxelSizeMm: size } : {};
+  const params = new URLSearchParams(location.search);
+  const size = Number(params.get("synthsegVoxelSize"));
+  return { ...(size >= 1 && size <= 3 ? { synthsegVoxelSizeMm: size } : {}), keepIntermediate: params.has("keepIntermediate") };
 }
 
 /** Runs the raw pipeline in its worker. onStep gets each step's label as it starts and the overall fraction done. */

@@ -14,7 +14,8 @@ import {
   createViewerToolbar,
   ProgressManager,
 } from "@neurodesk/webapp-components/ui";
-import { downloadFile } from "@neurodesk/webapp-components/file-io/download";
+import { downloadBlob, downloadFile } from "@neurodesk/webapp-components/file-io/download";
+import { zipSync } from "fflate";
 import { registerAppAutomation } from "@neurodesk/webapp-components/automation";
 import {
   FIELD_OF_VIEW,
@@ -708,6 +709,17 @@ async function guardedRaw(cov: Covariates): Promise<RunResult> {
       onLog: (line) => log.log(line, "info"),
     });
     maps = result.maps;
+    // Testing (?keepIntermediate): the UK Biobank-space maps and every intermediate in one zip.
+    if (result.intermediate) {
+      const entries: Record<string, Uint8Array> = {};
+      for (const [name, value] of Object.entries(result.maps)) entries[`maps_UKB_${name}.nii`] = value;
+      for (const [name, value] of Object.entries(result.intermediate)) {
+        if (typeof value === "string") entries[`intermediate/${name}.mat`] = new TextEncoder().encode(value);
+        else entries[`intermediate/${name}.nii`] = value;
+      }
+      entries["timings.json"] = new TextEncoder().encode(JSON.stringify(result.timings, null, 2));
+      downloadBlob(new Blob([zipSync(entries, { level: 0 }) as Uint8Array<ArrayBuffer>]), "raw_intermediate.zip");
+    }
     const total = Object.values(result.timings).reduce((a, b) => a + b, 0);
     log.log(`Preprocessing done in ${(total / 60).toFixed(1)} min`, "info");
   } catch (error) {

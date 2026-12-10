@@ -20,6 +20,8 @@ const SEX = process.env.NORMATIVE_RAW_SEX;
 const HOURS = Number(process.env.NORMATIVE_RAW_HOURS || 3);
 const MODEL_CACHE = process.env.NORMATIVE_MODEL_CACHE;
 const SYNTHSEG_VOXEL = process.env.NORMATIVE_RAW_SYNTHSEG_VOXEL;
+// NORMATIVE_RAW_KEEP=1: also save raw_intermediate.zip, the UKB-space maps and every intermediate.
+const KEEP = process.env.NORMATIVE_RAW_KEEP === "1";
 
 // The app's isolation service worker would fetch around Playwright's routes; vite preview sends the headers itself.
 test.use({ serviceWorkers: "block", launchOptions: { args: ["--enable-unsafe-webgpu", "--use-webgpu-adapter=swiftshader", "--use-angle=swiftshader", "--use-vulkan=swiftshader", "--enable-features=Vulkan", "--disable-vulkan-surface"] } });
@@ -48,7 +50,12 @@ test.describe("raw DWI + T1", () => {
     });
     page.on("pageerror", (error) => lines.push(`${stamp()} [pageerror] ${error.message}`));
     const files = ["anat", "dwi"].flatMap((dir) => readdirSync(join(SESSION, dir)).filter((name) => /\.(nii\.gz|nii|bval|bvec|json)$/.test(name)).map((name) => join(SESSION, dir, name)));
-    await page.goto(SYNTHSEG_VOXEL ? `/?synthsegVoxelSize=${SYNTHSEG_VOXEL}` : "/");
+    const query = new URLSearchParams({ ...(SYNTHSEG_VOXEL ? { synthsegVoxelSize: SYNTHSEG_VOXEL } : {}), ...(KEEP ? { keepIntermediate: "" } : {}) });
+    const saving = [];
+    page.on("download", (download) => {
+      if (download.suggestedFilename() === "raw_intermediate.zip") saving.push(download.saveAs(testInfo.outputPath("raw_intermediate.zip")));
+    });
+    await page.goto(query.size ? `/?${query}` : "/");
     await page.locator("#modeRaw").check();
     await page.locator("#rawInput").setInputFiles(files);
     await expect(page.locator("#rawFileList")).toContainText("T1:");
@@ -73,6 +80,8 @@ test.describe("raw DWI + T1", () => {
       await page.waitForTimeout(5000);
     }
     await page.screenshot({ path: testInfo.outputPath("app.png") });
+    await Promise.all(saving);
+    if (KEEP) expect(saving.length, "the intermediate zip was downloaded").toBe(1);
     const technical = await page.locator("#technicalLog").textContent();
     writeFileSync(testInfo.outputPath("technical.log"), technical ?? "");
     const rows = page.locator("#resultList").getByRole("button", { name: "Download", exact: true });
