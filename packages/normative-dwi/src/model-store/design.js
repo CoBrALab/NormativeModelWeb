@@ -34,10 +34,13 @@ const ABSENT_MEANS = {
   basis_column: 0,
 };
 
-/** A level column's batch effect and level ("Scanner=cheadle"), or null when it has no "=". */
+/**
+ * A level column's batch effect and level ("Scanner=cheadle"), or null when
+ * it has no "=" or the effect or the level is empty.
+ */
 export function parseLevelColumn(column) {
   const at = column.indexOf("=");
-  return at < 0 ? null : { effect: column.slice(0, at), level: column.slice(at + 1) };
+  return at <= 0 || at === column.length - 1 ? null : { effect: column.slice(0, at), level: column.slice(at + 1) };
 }
 
 /**
@@ -82,7 +85,7 @@ export function checkDesign(marker, attrs) {
   if (!dims.includes("Sex")) problems.push(`batch effects are ${JSON.stringify(dims)}, expected Sex among them`);
   for (const column of attrs.be_level_columns ?? []) {
     const parsed = parseLevelColumn(column);
-    if (!parsed) problems.push(`level column ${column} has no =level`);
+    if (!parsed) problems.push(`level column ${column} is not effect=level`);
     else if (!dims.includes(parsed.effect)) problems.push(`level column ${column} names no batch effect`);
   }
   if (problems.length) throw new Error(`${marker}: unsupported model design (${problems.join("; ")})`);
@@ -99,7 +102,9 @@ export function checkDesign(marker, attrs) {
 export function applyLevels(beLevelColumns, levelTotals, sex) {
   const best = {};
   beLevelColumns.forEach((column, c) => {
-    const { effect, level } = parseLevelColumn(column);
+    const parsed = parseLevelColumn(column);
+    if (!parsed) throw new Error(`level column ${column} is not effect=level`);
+    const { effect, level } = parsed;
     if (effect === "Sex") return;
     const current = best[effect];
     const total = levelTotals[c];

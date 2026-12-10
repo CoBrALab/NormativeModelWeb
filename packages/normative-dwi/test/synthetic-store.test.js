@@ -137,17 +137,21 @@ test("an array with the wrong width per voxel is refused", () =>
     },
   ));
 
-test("a level column without its level, or sizes the kernel cannot hold, are refused", () =>
+test("a level column without its effect or level, or sizes the kernel cannot hold, are refused", () =>
   withStore(
     (dir) => editJson(join(dir, "zarr.json"), (root) => {
       const meta = root.consolidated_metadata.metadata;
       meta.FA.attributes.be_level_columns[3] = "Sequence";
+      meta.ICVF.attributes.be_level_columns[3] = "Sequence=";
+      meta.ISOVF.attributes.be_level_columns[3] = "=UKB";
       meta.MD.attributes.dims.n_knots = 7;
       meta.OD.attributes.dims.n_hyp = 6;
     }),
     async (dir) => {
       const store = await openModelStore({ kind: "directory", handle: folderDirectory(dir) });
-      await assert.rejects(store.loadMarker("FA"), /level column Sequence has no =level/);
+      await assert.rejects(store.loadMarker("FA"), /level column Sequence is not effect=level/);
+      await assert.rejects(store.loadMarker("ICVF"), /level column Sequence= is not effect=level/);
+      await assert.rejects(store.loadMarker("ISOVF"), /level column =UKB is not effect=level/);
       await assert.rejects(store.loadMarker("MD"), /MD: unsupported model sizes \(n_knots is 7, expected at least 8\)/);
       await assert.rejects(store.loadMarker("OD"), /OD: unsupported model sizes \(n_hyp is 6, expected at least 7 for 3 covariates\)/);
     },
