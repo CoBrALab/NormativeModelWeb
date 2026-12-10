@@ -8,8 +8,43 @@
   <body>
     <header id="controls">
       <details class="nd-sidebar-section" id="inputSection" open>
-        <summary class="nd-section-title">Input maps</summary>
+        <summary class="nd-section-title">Input</summary>
         <div class="nd-section-content">
+          <div class="nd-field" role="radiogroup" aria-label="Input type">
+            <label class="nd-check"><input type="radio" name="inputMode" id="modeRaw" value="raw" /> Raw DWI and T1</label>
+            <label class="nd-check"><input type="radio" name="inputMode" id="modeMaps" value="maps" checked /> Maps in UK Biobank space</label>
+          </div>
+          <div id="rawMode" hidden>
+            <label class="nd-file" id="rawDropZone">
+              <input id="rawInput" type="file" data-neurodesk-input="image" multiple aria-label="Choose the T1, the DWI series with its bval, bvec and JSON, and an optional reverse phase-encoding image" />
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+              <span>Drop the T1, the DWI series with its .bval, .bvec and .json, and an optional reverse phase-encoding image (NIfTI)</span>
+            </label>
+            <p class="nd-hint">The app preprocesses the data as nm_pipeline does, registers it to UK Biobank space, then scores it. This takes about 20 to 60 minutes and needs WebGPU. <span class="nd-info-icon" tabindex="0" aria-label="About raw data">i<span class="nd-info-tooltip">T1: SynthStrip, N4, denoising and SynthSeg. DWI: susceptibility correction (PyHySCO with a reverse phase-encoding image, otherwise SyN-SDC with the T1), shoreline for eddy currents and motion, and DTI and NODDI fits. Then greedy registration to the UK Biobank template. The results differ from nm_pipeline's mainly through the susceptibility correction.</span></span></p>
+            <div id="rawFileList" class="nd-file-info" hidden></div>
+            <div class="nd-field">
+              <label for="peDirection">Phase-encoding direction</label>
+              <select id="peDirection">
+                <option value="">Choose…</option>
+                <option value="i">i</option><option value="i-">i-</option>
+                <option value="j">j</option><option value="j-">j-</option>
+                <option value="k">k</option><option value="k-">k-</option>
+              </select>
+            </div>
+            <div class="nd-field">
+              <label for="readoutTime">Total readout time <small>s</small></label>
+              <input id="readoutTime" type="number" min="0" step="0.0001" />
+            </div>
+            <div class="nd-field">
+              <label for="correction">Susceptibility correction</label>
+              <select id="correction">
+                <option value="reverse">PyHySCO (reverse phase-encoding image)</option>
+                <option value="syn">SyN-SDC (T1, no reverse image)</option>
+                <option value="none">None</option>
+              </select>
+            </div>
+          </div>
+          <div id="mapsMode">
           <div id="exampleControl"></div>
           <label class="nd-file" id="dropZone">
             <input id="imageInput" type="file" data-neurodesk-input="image" data-appends multiple aria-label="Choose DTI or NODDI maps and the CSF and WM probability maps" />
@@ -30,6 +65,7 @@
             </label>
             <p id="backgroundInfo" class="nd-file-info" hidden></p>
             <button id="clearBackgroundButton" class="nd-btn nd-btn-secondary" type="button" hidden>Remove background</button>
+          </div>
           </div>
         </div>
       </details>
@@ -67,6 +103,12 @@
               </label>
               <p id="storeInfo" class="nd-file-info" hidden></p>
               <button id="clearCacheButton" class="nd-btn nd-btn-secondary" type="button">Clear cached models</button>
+              <label class="nd-file" id="templateDropZone">
+                <input id="templateFolder" type="file" webkitdirectory multiple aria-label="Choose the UK Biobank template folder" />
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+                <span>Choose the UK Biobank template folder (raw data)</span>
+              </label>
+              <p id="templateInfo" class="nd-file-info" hidden></p>
             </div>
           </details>
           <button id="runButton" class="nd-btn nd-btn-primary" type="button" disabled>Compute z-maps</button>

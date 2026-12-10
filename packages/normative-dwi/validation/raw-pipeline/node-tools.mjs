@@ -6,6 +6,7 @@ import { availableParallelism, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
+import { a01N4Arguments } from "../../src/pipeline/settings.js";
 
 const VENDOR = new URL("../../../../vendor/webapps/packages/", import.meta.url);
 const pkg = (path) => new URL(path, VENDOR);
@@ -13,10 +14,7 @@ const load = (path) => import(pkg(path).href);
 /** A directory given in the environment, as a file: URL ending in "/" (relative paths and any characters). */
 const dirUrl = (dir) => pathToFileURL(`${resolve(dir)}/`).href;
 
-/** N4 exactly as a01 calls it: -x mask -s 4 -b [200] -c [50x50x50x50,1e-7]. */
-export function a01N4Arguments({ input, weight, corrected, bias }) {
-  return ["-d", "3", "-i", input, "-x", weight, "-s", "4", "-b", "[200]", "-c", "[50x50x50x50,1e-7]", "-o", `[${corrected},${bias}]`];
-}
+export { a01N4Arguments };
 
 export async function nodeTools({ threads = availableParallelism(), onLog = () => {} } = {}) {
   const ort = await import(pkg("synthstrip/node_modules/onnxruntime-node/dist/index.js").href).catch(() => load("brain-extraction/node_modules/onnxruntime-node/dist/index.js"));

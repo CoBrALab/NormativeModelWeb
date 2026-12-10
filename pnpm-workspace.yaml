@@ -6,9 +6,28 @@ packages:
   - "apps/*"
   - "packages/*"
   - "vendor/webapps/packages/components"
+  # The raw-data pipeline's tools and the workspace packages they use, as upstream.
+  - "vendor/webapps/packages/ants-denoise"
+  - "vendor/webapps/packages/brain-extraction"
+  - "vendor/webapps/packages/dwi2trx"
+  - "vendor/webapps/packages/greedy"
+  - "vendor/webapps/packages/hmc"
+  - "vendor/webapps/packages/hmc-registration"
+  - "vendor/webapps/packages/n4"
+  - "vendor/webapps/packages/noddi"
+  - "vendor/webapps/packages/node-drivers"
+  - "vendor/webapps/packages/runtime-support"
+  - "vendor/webapps/packages/sdc"
+  - "vendor/webapps/packages/shoreline"
+  - "vendor/webapps/packages/synthseg"
+  - "vendor/webapps/packages/synthsr"
+  - "vendor/webapps/packages/synthstrip"
 allowBuilds:
   cbor-extract: false
   esbuild: true
+  # As upstream: onnxruntime-node fetches its native binaries; protobufjs needs no build.
+  onnxruntime-node: true
+  protobufjs: false
 minimumReleaseAgeExclude:
   - '@niivue/niivue@1.0.0-rc.14'
 # Upstream's test-utils (symlinked at ./test-utils) load @playwright/test from

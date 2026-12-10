@@ -4,18 +4,31 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "tsc --noEmit && vite build && node ../../scripts/theme-app-dist.mjs --app normative-dwi",
+    "dev": "node scripts/copy-runtime.mjs && vite",
+    "build": "node scripts/copy-runtime.mjs && tsc --noEmit && vite build && node ../../scripts/theme-app-dist.mjs --app normative-dwi",
     "preview": "vite preview",
     "test": "node --test test/*.test.js && tsc --noEmit",
     "test:e2e": "playwright test",
     "lint": "tsc --noEmit"
   },
   "dependencies": {
+    "@neurodesk/ants-denoise": "workspace:*",
+    "@neurodesk/brain-extraction": "workspace:*",
+    "@neurodesk/dwi2trx": "workspace:*",
+    "@neurodesk/greedy": "workspace:*",
+    "@neurodesk/hmc-registration": "workspace:*",
+    "@neurodesk/n4": "workspace:*",
+    "@neurodesk/noddi": "workspace:*",
     "@neurodesk/normative-dwi": "workspace:*",
+    "@neurodesk/runtime-support": "workspace:*",
+    "@neurodesk/sdc": "workspace:*",
+    "@neurodesk/shoreline": "workspace:*",
+    "@neurodesk/synthseg": "workspace:*",
+    "@neurodesk/synthstrip": "workspace:*",
     "@neurodesk/webapp-components": "workspace:*",
     "@niivue/niivue": "1.0.0-rc.14",
-    "fflate": "^0.8.2"
+    "fflate": "^0.8.2",
+    "onnxruntime-web": "1.29.0"
   },
   "devDependencies": {
     "@playwright/test": "1.64.0",
