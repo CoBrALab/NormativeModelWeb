@@ -3,9 +3,11 @@
 // (packages/normative-dwi/validation/raw-pipeline). Local data only; skipped unless
 // NORMATIVE_RAW_SESSION (a BIDS session folder), NORMATIVE_RAW_AGE, NORMATIVE_RAW_SEX and
 // NMZARR_STORE are set. The build must have staged the templates (NM_UKB_TEMPLATES). SynthSeg
-// needs WebGPU: without a GPU, Chromium runs it on SwiftShader, which is slow.
+// needs WebGPU: without a GPU, Chromium runs it on SwiftShader, which is slow. On a machine
+// without internet (a cluster node), NORMATIVE_MODEL_CACHE names a folder holding the pinned
+// Hugging Face files at their URL paths; the test serves them from there.
 import { test, expect } from "@playwright/test";
-import { readdirSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { serveStore } from "./serve-store.mjs";
 
@@ -14,8 +16,10 @@ const STORE = process.env.NMZARR_STORE;
 const AGE = process.env.NORMATIVE_RAW_AGE;
 const SEX = process.env.NORMATIVE_RAW_SEX;
 const HOURS = Number(process.env.NORMATIVE_RAW_HOURS || 3);
+const MODEL_CACHE = process.env.NORMATIVE_MODEL_CACHE;
 
-test.use({ launchOptions: { args: ["--enable-unsafe-webgpu", "--use-webgpu-adapter=swiftshader", "--use-angle=swiftshader", "--use-vulkan=swiftshader", "--enable-features=Vulkan", "--disable-vulkan-surface"] } });
+// The app's isolation service worker would fetch around Playwright's routes; vite preview sends the headers itself.
+test.use({ serviceWorkers: "block", launchOptions: { args: ["--enable-unsafe-webgpu", "--use-webgpu-adapter=swiftshader", "--use-angle=swiftshader", "--use-vulkan=swiftshader", "--enable-features=Vulkan", "--disable-vulkan-surface"] } });
 
 test.describe("raw DWI + T1", () => {
   test.skip(!SESSION || !STORE || !AGE || !SEX, "set NORMATIVE_RAW_SESSION, NORMATIVE_RAW_AGE, NORMATIVE_RAW_SEX and NMZARR_STORE");
@@ -23,8 +27,15 @@ test.describe("raw DWI + T1", () => {
   test.beforeAll(async () => { server = await serveStore(STORE); });
   test.afterAll(() => server?.close());
 
-  test("a raw session runs to z-maps", async ({ page }, testInfo) => {
+  test("a raw session runs to z-maps", async ({ page, context }, testInfo) => {
     test.setTimeout(HOURS * 3600_000);
+    if (MODEL_CACHE) {
+      await context.route("https://huggingface.co/**", (route) => {
+        const path = join(MODEL_CACHE, new URL(route.request().url()).pathname);
+        if (!existsSync(path)) return route.fulfill({ status: 404, body: `not in NORMATIVE_MODEL_CACHE: ${path}` });
+        return route.fulfill({ status: 200, body: readFileSync(path), headers: { "Content-Type": "application/octet-stream", "Access-Control-Allow-Origin": "*", "Cross-Origin-Resource-Policy": "cross-origin" } });
+      });
+    }
     const lines = [];
     const started = Date.now();
     const stamp = () => `${((Date.now() - started) / 1000).toFixed(0).padStart(5)} s`;
