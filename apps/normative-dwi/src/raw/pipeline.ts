@@ -7,16 +7,15 @@ import n4Worker from "@neurodesk/sdc/syn/n4-worker?worker&url";
 import fieldFit from "@neurodesk/sdc/field-fit.wasm?url";
 import fitWorker from "./fit-worker.js?worker&url";
 import dtifitWorker from "./dtifit-worker.js?worker&url";
+import templateT1 from "../../templates/UKB_template_T1.nii.gz?url";
+import templateFa from "../../templates/UKB_template_FA.nii.gz?url";
+import templateT1_2mm from "../../templates/UKB_template_T1_2mm.nii.gz?url";
+import templateMask from "../../templates/UKB_template_mask.nii.gz?url";
 import type { Correction } from "./inputs.ts";
 
-/** The UK Biobank templates the pipeline registers to, by role, with their file names. */
-export const TEMPLATE_FILES = Object.freeze({
-  t1: "UKB_template_T1.nii.gz",
-  fa: "UKB_template_FA.nii.gz",
-  t1_2mm: "UKB_template_T1_2mm.nii.gz",
-  mask: "UKB_template_mask.nii.gz",
-});
-export type TemplateRole = keyof typeof TEMPLATE_FILES;
+/** The UK Biobank templates the pipeline registers to, by role: build assets (templates/). */
+export const TEMPLATE_URLS = Object.freeze({ t1: templateT1, fa: templateFa, t1_2mm: templateT1_2mm, mask: templateMask });
+export type TemplateRole = keyof typeof TEMPLATE_URLS;
 export type Templates = Record<TemplateRole, Uint8Array>;
 
 /** The pipeline's steps, as runRawPipeline reports them. */
@@ -52,21 +51,14 @@ export interface RawResult {
   timings: Record<string, number>;
 }
 
-/** The templates from a base URL (the app's staged copy) or from files the user chose. */
-export async function loadTemplates(source: { base: string } | { files: File[] }, signal?: AbortSignal): Promise<Templates> {
-  const out: Partial<Templates> = {};
-  for (const [role, name] of Object.entries(TEMPLATE_FILES) as [TemplateRole, string][]) {
-    if ("files" in source) {
-      const file = source.files.find((f) => f.name === name);
-      if (!file) throw new Error(`The template folder has no ${name}.`);
-      out[role] = new Uint8Array(await file.arrayBuffer());
-    } else {
-      const response = await fetch(new URL(name, source.base), { signal });
-      if (!response.ok) throw new Error(`The UK Biobank template ${name} did not load (HTTP ${response.status}); choose the template folder under Advanced settings.`);
-      out[role] = new Uint8Array(await response.arrayBuffer());
-    }
-  }
-  return out as Templates;
+/** The templates the app ships with. */
+export async function loadTemplates(signal?: AbortSignal): Promise<Templates> {
+  const entries = await Promise.all(Object.entries(TEMPLATE_URLS).map(async ([role, url]) => {
+    const response = await fetch(url, { signal });
+    if (!response.ok) throw new Error(`A UK Biobank template did not load (HTTP ${response.status}).`);
+    return [role, new Uint8Array(await response.arrayBuffer())] as const;
+  }));
+  return Object.fromEntries(entries) as Templates;
 }
 
 /** Where the app serves its staged runtime files (public/). */
@@ -86,6 +78,16 @@ function urls() {
     n4Worker: absolute(n4Worker),
     fieldFit: absolute(fieldFit),
   };
+}
+
+/**
+ * Settings for testing only, from the page URL: ?synthsegVoxelSize=1.5 runs SynthSeg at a coarser
+ * voxel size, for devices whose GPU buffers are too small at 1 mm (software WebGPU on a cluster).
+ * The tissue maps then differ from nm_pipeline's, so the app never sets it itself.
+ */
+function testSettings() {
+  const size = Number(new URLSearchParams(location.search).get("synthsegVoxelSize"));
+  return size >= 1 && size <= 3 ? { synthsegVoxelSizeMm: size } : {};
 }
 
 /** Runs the raw pipeline in its worker. onStep gets each step's label as it starts and the overall fraction done. */
@@ -126,6 +128,6 @@ export function runRawWorker({ inputs, templates, signal, onStep, onLog }: {
       finish();
       reject(new Error(event.message || "The pipeline worker failed."));
     };
-    worker.postMessage({ urls: urls(), inputs, templates });
+    worker.postMessage({ urls: urls(), inputs, templates, settings: testSettings() });
   });
 }

@@ -5,13 +5,15 @@
 // Known departures from nm_pipeline, kept here so the validation report can cite them:
 //   - susceptibility field from PyHySCO (reverse-PE b0) or SyN-SDC (T1), not topup or SynB0-DISCO;
 //   - in the browser, SynthSeg on a brain-sized crop (cropForSynthseg; CSF r 0.993–0.999 with mri_synthseg);
+//     tools may also run SynthSeg at a coarser voxel size (synthsegVoxelSizeMm, for testing on devices
+//     with small GPU buffers), which does not reproduce a01's tissue maps;
 //   - eddy currents and motion by shoreline; its mask is BET f=0.6 on the uncorrected first b0;
 //   - greedy-rs (neurodesk/webapps#1045 or later) in place of C++ Greedy and antsApplyTransforms:
 //     the same registration (a02's NMI rigid; a03's two-channel T1 + FA NCC affine and deformable
 //     stages with fixed and moving masks) and ITK's BSpline/Gaussian interpolators; GenericLabel is
 //     nearest neighbour.
 import { B0_THRESHOLD, firstB0, gradientText, padOddSlices, parseBvals, parseBvecs, parseGradients, peVector, planFits, roundToShells } from "./dwi.js";
-import { cropForSynthseg, normalizeT1, reorientToStd } from "./t1.js";
+import { cropForSynthseg, planSynthsegCrop, SYNTHSEG_BYTES_PER_VOXEL, normalizeT1, reorientToStd } from "./t1.js";
 import { centerOfMass, determinant3, frame, readVolume, selectFrames, spacing, voxelCount, withData, writeNifti } from "./volume.js";
 
 export { readVolume, writeNifti } from "./volume.js";
@@ -127,6 +129,12 @@ export async function runRawPipeline({ inputs, templates, tools, onStep = () => 
   intermediate.t1_reorient = t1;
   const t1Mask = await step("t1-mask", async () => withData(t1, Float32Array.from(await tools.synthstrip(t1))));
   intermediate.t1_mask_nocsf = t1Mask;
+  // Tools with a GPU buffer limit (the browser) get SynthSeg's crop: check it fits now, not after
+  // the minutes of N4 and denoising. The T1 keeps its grid through them, so the plan holds.
+  const synthsegLimit = tools.synthsegMaxVoxels && { maxVoxels: tools.synthsegMaxVoxels, voxelSizeMm: tools.synthsegVoxelSizeMm ?? 1 };
+  if (synthsegLimit && !planSynthsegCrop(t1, t1Mask, synthsegLimit)) {
+    throw new Error(`The brain is too large for SynthSeg on this device's GPU (${Math.floor((tools.synthsegMaxVoxels * SYNTHSEG_BYTES_PER_VOXEL) / 2 ** 20)} MiB buffers), even cropped. Use a device whose GPU allows larger buffers.`);
+  }
   const t1N4 = await step("t1-n4", async () => readVolume(await tools.n4(f32(t1), writeNifti(t1Mask, { type: "uint8" }))));
   intermediate.t1_n4 = t1N4;
   const t1Denoised = await step("t1-denoise", async () => readVolume(await tools.denoise(f32(t1N4), { noiseModel: "Rician" })));
@@ -137,9 +145,8 @@ export async function runRawPipeline({ inputs, templates, tools, onStep = () => 
     // In the browser SynthSeg's GPU buffer holds a brain-sized crop, not a whole head: tools that
     // set synthsegMaxVoxels get cropForSynthseg's crop, which keeps SynthSeg's grid and rescale.
     let input = t1Denoised;
-    if (tools.synthsegMaxVoxels) {
-      input = cropForSynthseg(t1Denoised, t1Mask, { maxVoxels: tools.synthsegMaxVoxels });
-      if (!input) throw new Error("The brain is too large for SynthSeg's GPU memory in this browser, even cropped.");
+    if (synthsegLimit) {
+      input = cropForSynthseg(t1Denoised, t1Mask, synthsegLimit);
       if (input !== t1Denoised) onLog(`SynthSeg on a ${input.dims.join("×")} crop around the brain (GPU memory)`);
     }
     const posteriors = await tools.synthseg(f32(input));

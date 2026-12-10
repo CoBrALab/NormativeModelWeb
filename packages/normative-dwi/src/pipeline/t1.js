@@ -134,31 +134,15 @@ export function normalizeT1(volume, mask, { lower = 0.005, upper = 0.995, bins =
   return withData(volume, out);
 }
 
-/** SynthSeg's browser limit: its largest GPU buffer, 288 bytes per padded voxel, must stay under 2 GiB. */
-export const SYNTHSEG_MAX_VOXELS = Math.floor((2 ** 31 - 1) / 288);
+/** SynthSeg's browser limit: its largest GPU buffer, 288 bytes per padded voxel, at most 2 GiB. */
+export const SYNTHSEG_BYTES_PER_VOXEL = 288;
+export const SYNTHSEG_MAX_VOXELS = Math.floor((2 ** 31 - 1) / SYNTHSEG_BYTES_PER_VOXEL);
 
-/**
- * The T1 cut down for SynthSeg in the browser, so that it fits SynthSeg's GPU buffer and gives what
- * SynthSeg gives on the whole image (mri_synthseg in a01). The network pools by 32, so the crop
- * keeps every voxel at its place modulo 32 in SynthSeg's padded grid, and it is filled with the
- * image itself (no padding of SynthSeg's own): per axis a whole multiple of 32 that covers the
- * brain mask's box, one block more where the limit allows, the largest that fits. Intensities are
- * clipped to the whole image's 0.5th and 99.5th percentiles first and, where the crop holds too
- * few voxels at those values, its outermost voxels are set to them, so that SynthSeg's own
- * percentile rescale of the crop is its rescale of the whole image. Returns the image itself when
- * it already fits, or null when even the smallest crop does not. Needs a 1 mm image on axes
- * aligned to RAS (SynthSeg resamples others, and the alignment would not hold).
- */
-export function cropForSynthseg(volume, mask, { maxVoxels = SYNTHSEG_MAX_VOXELS } = {}) {
+const synthsegPadded = (n) => Math.max(128, Math.ceil(n / 32) * 32);
+
+/** The brain mask's voxel box, or null when the mask is empty. */
+function maskBox(volume, mask) {
   const A = volume.dims;
-  const padded = (n) => Math.max(128, Math.ceil(n / 32) * 32);
-  if (padded(A[0]) * padded(A[1]) * padded(A[2]) <= maxVoxels) return volume;
-  // Each voxel axis: its RAS row and whether SynthSeg flips it.
-  const flip = [0, 1, 2].map((a) => {
-    const column = [0, 1, 2].map((r) => volume.affine[r][a]);
-    const row = column.reduce((best, v, i) => (Math.abs(v) > Math.abs(column[best]) ? i : best), 0);
-    return column[row] < 0;
-  });
   const lo = [Infinity, Infinity, Infinity];
   const hi = [-1, -1, -1];
   for (let k = 0, i = 0; k < A[2]; k++) for (let j = 0; j < A[1]; j++) for (let x = 0; x < A[0]; x++, i++) {
@@ -169,12 +153,43 @@ export function cropForSynthseg(volume, mask, { maxVoxels = SYNTHSEG_MAX_VOXELS 
       if (at[a] > hi[a]) hi[a] = at[a];
     }
   }
-  if (hi[0] < 0) return null;
+  return hi[0] < 0 ? null : { lo, hi };
+}
+
+/**
+ * Where cropForSynthseg cuts: "whole" when the image fits as it is, { start, size } for a crop
+ * (voxel corner and dims), or null when even the smallest crop does not fit `maxVoxels` padded
+ * voxels. Cheap enough to check before the T1 steps that come ahead of SynthSeg.
+ */
+export function planSynthsegCrop(volume, mask, { maxVoxels = SYNTHSEG_MAX_VOXELS, voxelSizeMm = 1 } = {}) {
+  const A = volume.dims;
+  if (voxelSizeMm !== 1) {
+    // SynthSeg resamples to voxelSizeMm, so its grid cannot be kept: a plain box around the
+    // brain, 10 mm wider on each side, sized as SynthSeg will resample and pad it.
+    const step = spacing(volume.affine);
+    const fits = (size) => size.reduce((n, c, a) => n * synthsegPadded(Math.ceil((c * step[a]) / voxelSizeMm)), 1) <= maxVoxels;
+    if (fits(A)) return "whole";
+    const box = maskBox(volume, mask);
+    if (!box) return null;
+    const start = box.lo.map((v, a) => Math.max(0, v - Math.ceil(10 / step[a])));
+    const size = box.hi.map((v, a) => Math.min(A[a] - 1, v + Math.ceil(10 / step[a])) - start[a] + 1);
+    return fits(size) ? { start, size } : null;
+  }
+  if (synthsegPadded(A[0]) * synthsegPadded(A[1]) * synthsegPadded(A[2]) <= maxVoxels) return "whole";
+  // Each voxel axis: its RAS row and whether SynthSeg flips it.
+  const flip = [0, 1, 2].map((a) => {
+    const column = [0, 1, 2].map((r) => volume.affine[r][a]);
+    const row = column.reduce((best, v, i) => (Math.abs(v) > Math.abs(column[best]) ? i : best), 0);
+    return column[row] < 0;
+  });
+  const box = maskBox(volume, mask);
+  if (!box) return null;
+  const { lo, hi } = box;
   // Per axis, the start that keeps the alignment for a crop of `c` voxels (c a multiple of 32, so
   // SynthSeg adds no padding): s ≡ −o (mod 32), or s ≡ A + o − c when SynthSeg flips the axis,
   // where o is the whole image's padding before it. The latest such start at or before the box.
   const options = [0, 1, 2].map((a) => {
-    const o = Math.floor((padded(A[a]) - A[a]) / 2);
+    const o = Math.floor((synthsegPadded(A[a]) - A[a]) / 2);
     const first = Math.max(128, Math.ceil((hi[a] - lo[a] + 1) / 32) * 32);
     const out = [];
     for (const c of [first, first + 32]) {
@@ -190,7 +205,30 @@ export function cropForSynthseg(volume, mask, { maxVoxels = SYNTHSEG_MAX_VOXELS 
     const n = x.c * y.c * z.c;
     if (n <= maxVoxels && (!best || n > best.n)) best = { n, start: [x.s, y.s, z.s], size: [x.c, y.c, z.c] };
   }
-  if (!best) return null;
+  return best && { start: best.start, size: best.size };
+}
+
+/**
+ * The T1 cut down for SynthSeg in the browser, so that it fits SynthSeg's GPU buffer and gives what
+ * SynthSeg gives on the whole image (mri_synthseg in a01). The network pools by 32, so the crop
+ * keeps every voxel at its place modulo 32 in SynthSeg's padded grid, and it is filled with the
+ * image itself (no padding of SynthSeg's own): per axis a whole multiple of 32 that covers the
+ * brain mask's box, one block more where the limit allows, the largest that fits. Intensities are
+ * clipped to the whole image's 0.5th and 99.5th percentiles first and, where the crop holds too
+ * few voxels at those values, its outermost voxels are set to them, so that SynthSeg's own
+ * percentile rescale of the crop is its rescale of the whole image. Returns the image itself when
+ * it already fits, or null when even the smallest crop does not. Needs a 1 mm image on axes
+ * aligned to RAS (SynthSeg resamples others, and the alignment would not hold).
+ *
+ * With voxelSizeMm other than 1 (SynthSeg resampling, for devices with small GPU buffers; not
+ * nm_pipeline's segmentation) the crop is a plain box around the brain, with the same clipping.
+ */
+export function cropForSynthseg(volume, mask, { maxVoxels = SYNTHSEG_MAX_VOXELS, voxelSizeMm = 1 } = {}) {
+  const plan = planSynthsegCrop(volume, mask, { maxVoxels, voxelSizeMm });
+  if (plan === "whole") return volume;
+  if (!plan) return null;
+  const A = volume.dims;
+  const n = plan.size[0] * plan.size[1] * plan.size[2];
   const sorted = Float64Array.from(volume.data.subarray(0, A[0] * A[1] * A[2])).sort();
   const percentile = (p) => {
     const position = (p / 100) * (sorted.length - 1);
@@ -199,8 +237,8 @@ export function cropForSynthseg(volume, mask, { maxVoxels = SYNTHSEG_MAX_VOXELS 
   };
   const low = percentile(0.5);
   const high = percentile(99.5);
-  const { start, size } = best;
-  const data = new Float32Array(best.n);
+  const { start, size } = plan;
+  const data = new Float32Array(n);
   for (let k = 0, i = 0; k < size[2]; k++) for (let j = 0; j < size[1]; j++) for (let x = 0; x < size[0]; x++, i++) {
     const X = start[0] + x;
     const Y = start[1] + j;

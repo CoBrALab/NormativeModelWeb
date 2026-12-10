@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { detectShells, padOddSlices, parseBvals, parseBvecs, parseGradients, planFits, roundToShells, volumesOf } from "../src/pipeline/dwi.js";
 import { comInit, maskedPercentile, runRawPipeline, STEPS } from "../src/pipeline/index.js";
-import { cropForSynthseg, histogramQuantile, normalizeT1, reorientToStd, SYNTHSEG_MAX_VOXELS } from "../src/pipeline/t1.js";
+import { cropForSynthseg, histogramQuantile, normalizeT1, planSynthsegCrop, reorientToStd, SYNTHSEG_BYTES_PER_VOXEL, SYNTHSEG_MAX_VOXELS } from "../src/pipeline/t1.js";
 import { cropToMask, readVolume, toWorld, writeNifti } from "../src/pipeline/volume.js";
 
 // One ADNI session's main series: b0 ×13, 500 ×6, 1000 ×48, 2000 ×60, with scanner jitter.
@@ -330,4 +330,24 @@ test("cropForSynthseg keeps SynthSeg's 32-voxel grid, its rescale, and the image
   assert.ok(start.every((s, a) => s <= [30, 40, 60][a] && s + crop.dims[a] >= [170, 200, 200][a]), "the crop covers the mask's box");
   const small = { dims: [100, 100, 100], affine, frames: 1, data: new Float32Array(1e6) };
   assert.equal(cropForSynthseg(small, { ...small, data: new Float32Array(1e6).fill(1) }), small, "an image that fits is not cropped");
+});
+
+test("planSynthsegCrop follows the device's buffer limit, and crops plainly at a coarser voxel size", () => {
+  const dims = [208, 240, 256];
+  const affine = [[1, 0, 0, -100], [0, 1, 0, -120], [0, 0, 1, -110], [0, 0, 0, 1]];
+  const n = dims[0] * dims[1] * dims[2];
+  const mask = new Float32Array(n);
+  const at = (x, y, z) => x + dims[0] * (y + dims[1] * z);
+  for (let z = 60; z < 200; z++) for (let y = 40; y < 200; y++) for (let x = 30; x < 170; x++) mask[at(x, y, z)] = 1;
+  const volume = { dims, affine, frames: 1, data: new Float32Array(n) };
+  const maskVolume = { ...volume, data: mask };
+  // SwiftShader's 1 GiB: no 1 mm crop of a 140×160×140 brain fits, but a 1.5 mm one does.
+  const gib = Math.floor(2 ** 30 / SYNTHSEG_BYTES_PER_VOXEL);
+  assert.equal(planSynthsegCrop(volume, maskVolume, { maxVoxels: gib }), null);
+  const coarse = planSynthsegCrop(volume, maskVolume, { maxVoxels: gib, voxelSizeMm: 1.5 });
+  assert.deepEqual(coarse, { start: [20, 30, 50], size: [160, 180, 160] }, "the mask's box and 10 mm");
+  const crop = cropForSynthseg(volume, maskVolume, { maxVoxels: gib, voxelSizeMm: 1.5 });
+  assert.deepEqual(crop.dims, [160, 180, 160]);
+  assert.deepEqual([0, 1, 2].map((a) => crop.affine[a][3]), [-80, -90, -60]);
+  assert.equal(planSynthsegCrop(volume, maskVolume, { maxVoxels: SYNTHSEG_MAX_VOXELS, voxelSizeMm: 2 }), "whole", "a whole head at 2 mm fits 2 GiB");
 });

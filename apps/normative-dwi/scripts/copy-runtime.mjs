@@ -2,8 +2,6 @@
 //   n4/             the ANTs N4 Emscripten module (Vite cannot bundle its pthread glue)
 //   shoreline-wasm/ shoreline's two builds (packages/shoreline/wasm, from its build:wasm)
 //   bet/            BET's WebAssembly
-//   templates/      the UK Biobank templates, from NM_UKB_TEMPLATES when it is set; otherwise
-//                   the user chooses the template folder in the app
 import { access, cp, mkdir, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
@@ -27,8 +25,3 @@ await stage("bet", beside("@neurodesk/brain-extraction/bet", "../wasm/"), ["bet.
 const shoreline = beside("@neurodesk/shoreline", "../wasm/");
 if (await exists(shoreline)) await stage("shoreline-wasm", shoreline);
 else console.warn("copy-runtime: packages/shoreline/wasm is missing (run its build:wasm); raw runs will fail at eddy correction.");
-const templates = process.env.NM_UKB_TEMPLATES;
-if (templates) {
-  const source = new URL(`file://${templates.replace(/\/?$/, "/")}`);
-  await stage("templates", source, ["UKB_template_T1.nii.gz", "UKB_template_FA.nii.gz", "UKB_template_T1_2mm.nii.gz", "UKB_template_mask.nii.gz"]);
-}

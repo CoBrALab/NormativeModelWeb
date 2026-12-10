@@ -28,7 +28,7 @@ import noddiWasm from "@neurodesk/noddi/wasm?url";
 import { fitVolume } from "@neurodesk/noddi/fit-pool";
 import * as greedyGlue from "@neurodesk/greedy/wasm-single";
 import { a01N4Arguments, SYNTHSEG_OPTIONS } from "@neurodesk/normative-dwi/pipeline/settings";
-import { SYNTHSEG_MAX_VOXELS } from "@neurodesk/normative-dwi/pipeline/t1";
+import { SYNTHSEG_BYTES_PER_VOXEL, SYNTHSEG_MAX_VOXELS } from "@neurodesk/normative-dwi/pipeline/t1";
 import { readVolume, writeNifti } from "@neurodesk/normative-dwi/pipeline";
 import sdcPrior from "./sdc-prior.json";
 
@@ -53,10 +53,24 @@ function once(url, message) {
 }
 
 /**
+ * The most voxels SynthSeg can take on this device: its largest GPU buffer must fit both SynthSeg's
+ * 2 GiB limit and the adapter's (software adapters such as SwiftShader allow 1 GiB). Throws when
+ * the browser has no WebGPU, so a run stops before its first step rather than at SynthSeg.
+ */
+async function synthsegMaxVoxels() {
+  const adapter = await navigator.gpu?.requestAdapter({ powerPreference: "high-performance" });
+  if (!adapter) throw new Error("Raw data needs WebGPU for SynthSeg, which this browser or device does not offer.");
+  const { maxBufferSize, maxStorageBufferBindingSize } = adapter.limits;
+  return Math.min(SYNTHSEG_MAX_VOXELS, Math.floor(Math.min(maxBufferSize, maxStorageBufferBindingSize) / SYNTHSEG_BYTES_PER_VOXEL));
+}
+
+/**
  * @param urls { n4Module, shorelineThreads, shorelineSingle, bet, mindgrab, fitWorker, dtifitWorker,
  *   registrationWorker, denoiseWorker, n4Worker, fieldFit } absolute URLs
  */
-export async function browserTools({ urls, onLog = () => {} }) {
+export async function browserTools({ urls, synthsegVoxelSizeMm = 1, onLog = () => {} }) {
+  const maxVoxels = await synthsegMaxVoxels();
+  if (synthsegVoxelSizeMm !== 1) onLog(`SynthSeg at ${synthsegVoxelSizeMm} mm (testing setting): the tissue maps will not match nm_pipeline's`);
   const workers = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1));
   const greedy = await (async () => {
     await greedyGlue.default();
@@ -97,7 +111,8 @@ export async function browserTools({ urls, onLog = () => {} }) {
 
   return {
     greedy,
-    synthsegMaxVoxels: SYNTHSEG_MAX_VOXELS,
+    synthsegMaxVoxels: maxVoxels,
+    synthsegVoxelSizeMm,
     async synthstrip(volume) {
       ort.env.wasm.wasmPaths = { wasm: ortWasm, mjs: ortModule };
       ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1;
@@ -118,12 +133,11 @@ export async function browserTools({ urls, onLog = () => {} }) {
       return denoiseOnce(image, noiseModel);
     },
     async synthseg(image) {
-      if (!navigator.gpu) throw new Error("SynthSeg needs WebGPU, which this browser does not offer.");
       const model = synthsegManifest.assets.find((entry) => /\.onnx$/.test(entry.filename));
       const wasm = await loadSynthseg(fetch(synthsegWasm));
       const { tissues } = await runSynthseg({
         buffer: image.buffer.slice(image.byteOffset, image.byteOffset + image.byteLength),
-        options: SYNTHSEG_OPTIONS,
+        options: { ...SYNTHSEG_OPTIONS, voxelSizeMm: synthsegVoxelSizeMm },
         wasm,
         loadModel: async () => ({
           bytes: await fetchModel({ url: `${synthsegManifest.base_url}${model.filename}`, integrity: { bytes: model.bytes, sha256: model.sha256 } }),

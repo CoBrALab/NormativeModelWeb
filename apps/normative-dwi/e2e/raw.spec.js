@@ -2,8 +2,10 @@
 // and the scoring, and save the z-maps and the console for comparison with the Node run
 // (packages/normative-dwi/validation/raw-pipeline). Local data only; skipped unless
 // NORMATIVE_RAW_SESSION (a BIDS session folder), NORMATIVE_RAW_AGE, NORMATIVE_RAW_SEX and
-// NMZARR_STORE are set. The build must have staged the templates (NM_UKB_TEMPLATES). SynthSeg
-// needs WebGPU: without a GPU, Chromium runs it on SwiftShader, which is slow. On a machine
+// NMZARR_STORE are set. SynthSeg needs WebGPU: without a GPU, Chromium runs it on SwiftShader,
+// which is slow and allows 1 GiB buffers, too small for SynthSeg at 1 mm; there
+// NORMATIVE_RAW_SYNTHSEG_VOXEL=1.5 runs SynthSeg at 1.5 mm, which tests every step but does not
+// give nm_pipeline's tissue maps. On a machine
 // without internet (a cluster node), NORMATIVE_MODEL_CACHE names a folder holding the pinned
 // Hugging Face files at their URL paths; the test serves them from there.
 import { test, expect } from "@playwright/test";
@@ -17,6 +19,7 @@ const AGE = process.env.NORMATIVE_RAW_AGE;
 const SEX = process.env.NORMATIVE_RAW_SEX;
 const HOURS = Number(process.env.NORMATIVE_RAW_HOURS || 3);
 const MODEL_CACHE = process.env.NORMATIVE_MODEL_CACHE;
+const SYNTHSEG_VOXEL = process.env.NORMATIVE_RAW_SYNTHSEG_VOXEL;
 
 // The app's isolation service worker would fetch around Playwright's routes; vite preview sends the headers itself.
 test.use({ serviceWorkers: "block", launchOptions: { args: ["--enable-unsafe-webgpu", "--use-webgpu-adapter=swiftshader", "--use-angle=swiftshader", "--use-vulkan=swiftshader", "--enable-features=Vulkan", "--disable-vulkan-surface"] } });
@@ -45,7 +48,7 @@ test.describe("raw DWI + T1", () => {
     });
     page.on("pageerror", (error) => lines.push(`${stamp()} [pageerror] ${error.message}`));
     const files = ["anat", "dwi"].flatMap((dir) => readdirSync(join(SESSION, dir)).filter((name) => /\.(nii\.gz|nii|bval|bvec|json)$/.test(name)).map((name) => join(SESSION, dir, name)));
-    await page.goto("/");
+    await page.goto(SYNTHSEG_VOXEL ? `/?synthsegVoxelSize=${SYNTHSEG_VOXEL}` : "/");
     await page.locator("#modeRaw").check();
     await page.locator("#rawInput").setInputFiles(files);
     await expect(page.locator("#rawFileList")).toContainText("T1:");

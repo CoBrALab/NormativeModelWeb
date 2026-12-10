@@ -50,7 +50,7 @@ Tier 1 is checked so far on one session (sub-002S6652, age 86: age is clamped at
 
 ## Data
 
-The model store, the parity fixtures (`packages/normative-dwi/test/fixtures/`, gitignored) and the tier-1 reference z-maps all derive from UK Biobank or from subjects. None of them is in this repository, and none may be committed. The tests that need them skip without them. The browser tests and CI use a generated store with random parameters instead, and CI checks the kernel against nm_pipeline's own fits to simulated data (`packages/normative-dwi/test/reference/`).
+The model store, the parity fixtures (`packages/normative-dwi/test/fixtures/`, gitignored) and the tier-1 reference z-maps all derive from UK Biobank or from subjects. None of them is in this repository, and none may be committed. The one exception is the UK Biobank templates the raw-data mode registers to (`apps/normative-dwi/templates/`), which the app ships with: redistributing them was confirmed with UK Biobank. The tests that need them skip without them. The browser tests and CI use a generated store with random parameters instead, and CI checks the kernel against nm_pipeline's own fits to simulated data (`packages/normative-dwi/test/reference/`).
 
 ## Publishing the model store
 
@@ -97,4 +97,4 @@ Still open before the upstream PR:
 
 ## Licence
 
-MIT; see [LICENSE](LICENSE). The licence does not cover the model store or the parity fixtures, which derive from UK Biobank data and are not distributed with this repository.
+MIT; see [LICENSE](LICENSE). The licence does not cover the model store or the parity fixtures, which derive from UK Biobank data and are not distributed with this repository, nor the UK Biobank templates in `apps/normative-dwi/templates/`.

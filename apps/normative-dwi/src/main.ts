@@ -195,7 +195,7 @@ function refreshActions() {
 /** While scoring, nothing that feeds the run may change. */
 function setBusy(busy: boolean) {
   for (const id of ["imageInput", "backgroundInput", "clearBackgroundButton", "storeFolder", "storeUrl", "age", "sex", "clearCacheButton",
-    "modeRaw", "modeMaps", "rawInput", "peDirection", "readoutTime", "correction", "templateFolder"]) ($(id) as HTMLInputElement).disabled = busy;
+    "modeRaw", "modeMaps", "rawInput", "peDirection", "readoutTime", "correction"]) ($(id) as HTMLInputElement).disabled = busy;
   for (const select of $("mapList").querySelectorAll("select")) select.disabled = busy;
   exampleControl.setDisabled(busy);
   refreshActions();
@@ -617,7 +617,6 @@ async function guardedRun(cov: Covariates, signal?: AbortSignal): Promise<RunRes
 
 const rawMode = () => ($("modeRaw") as HTMLInputElement).checked;
 let rawFiles: RawFiles | null = null;
-let templateFiles: File[] | null = null;
 const rawSettings = () => {
   const readout = Number(($("readoutTime") as HTMLInputElement).value);
   return {
@@ -686,7 +685,7 @@ async function guardedRaw(cov: Covariates): Promise<RunResult> {
   try {
     await ensureStore(); // fail early, before the long run, if the store cannot open
     status("Loading the UK Biobank templates…");
-    const templates = await loadTemplates(templateFiles ? { files: templateFiles } : { base: new URL(`${import.meta.env.BASE_URL}templates/`, location.href).href }, controller.signal);
+    const templates = await loadTemplates(controller.signal);
     const bytes = async (file: File) => new Uint8Array(await file.arrayBuffer());
     const result = await runRawWorker({
       inputs: {
@@ -744,13 +743,6 @@ $("rawInput").addEventListener("change", (event) => {
 bindFileDrop($("rawDropZone"), (files) => {
   void files.then((f) => (f.length ? loadRaw(f) : undefined)).catch((error) => status((error as Error).message, true));
 }, undefined, () => Boolean(running));
-$("templateFolder").addEventListener("change", (event) => {
-  const files = Array.from((event.target as HTMLInputElement).files ?? []);
-  if (!files.length) return;
-  templateFiles = files;
-  $("templateInfo").hidden = false;
-  $("templateInfo").textContent = `${files[0].webkitRelativePath.split("/")[0]} · ${files.length} files`;
-});
 $("cancelButton").onclick = () => {
   exampleControl.cancel();
   running?.abort();

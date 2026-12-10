@@ -1,15 +1,16 @@
 // The pipeline worker: builds the browser tools (tools.js) and runs the raw pipeline
 // (@neurodesk/normative-dwi/pipeline) off the page. The page cancels by terminating it.
-//   in:  { urls, inputs, templates }  asset URLs; runRawPipeline's inputs and template bytes
+//   in:  { urls, inputs, templates, settings }  asset URLs; runRawPipeline's inputs and template
+//        bytes; settings.synthsegVoxelSizeMm (testing only)
 //   out: { step: { id, state, seconds } } and { log } while it runs,
 //        then { result: { maps, timings } } (maps as NIfTI bytes) or { error }
 import { runRawPipeline, writeNifti } from "@neurodesk/normative-dwi/pipeline";
 import { browserTools } from "./tools.js";
 
-self.onmessage = async ({ data: { urls, inputs, templates } }) => {
+self.onmessage = async ({ data: { urls, inputs, templates, settings = {} } }) => {
   const onLog = (line) => self.postMessage({ log: String(line) });
   try {
-    const tools = await browserTools({ urls, onLog });
+    const tools = await browserTools({ urls, synthsegVoxelSizeMm: settings.synthsegVoxelSizeMm, onLog });
     const result = await runRawPipeline({
       inputs,
       templates,
