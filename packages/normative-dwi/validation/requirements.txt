@@ -1,6 +1,6 @@
 # Python oracle for the kernel's references and fixtures (make_synthetic_reference.py,
 # make_fixtures.py). They import nm_pipeline itself (src/normative: n01_blr,
-# n01_design, n01_store), so run them with nm_pipeline's env/.venv_nm (Python 3.12),
+# n01_design, n01_store), so run them with nm_pipeline's env/.venv (Python 3.12),
 # built from nm_pipeline's env/requirements_pipeline.txt. These are its pins for
 # what the scripts use; the full environment is in requirements-lock.txt.
 pcntoolkit @ git+https://github.com/gdevenyi/PCNToolkit.git@4219457a92a9313f48482158d329d7ff59edd082

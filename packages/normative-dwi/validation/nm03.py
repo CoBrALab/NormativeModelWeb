@@ -9,7 +9,7 @@ kernel is written separately from all of these.
 
 The nm_pipeline checkout is found from --nm-pipeline, else $NM_PIPELINE,
 else ../nm_pipeline next to this repository. Run with its step-4
-environment (env/.venv_nm).
+environment (env/.venv).
 """
 
 import os
