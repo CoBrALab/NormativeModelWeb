@@ -3,6 +3,8 @@
 //   shoreline-wasm/ shoreline's two builds (packages/shoreline/wasm, gitignored upstream): built
 //                   with its build:wasm when missing, which needs rustup with nightly-2025-11-15
 //                   and wasm-pack (the Pages workflow installs them)
+//   greedy-wasm/    greedy's threaded build (packages/greedy/wasm, gitignored upstream), built the
+//                   same way when missing; with wasm-bindgen-rayon's worker helper beside it
 //   bet/            BET's WebAssembly
 import { access, cp, mkdir, rm } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
@@ -32,3 +34,9 @@ if (!(await Promise.all(outputs.map((file) => exists(new URL(file, shoreline))))
   execFileSync(process.execPath, [fileURLToPath(beside("@neurodesk/shoreline", "../scripts/build-wasm.mjs"))], { stdio: "inherit" });
 }
 await stage("shoreline-wasm", shoreline);
+// Threads > 1 load greedy's threaded build by URL; one thread runs the bundled single-threaded build.
+const greedy = beside("@neurodesk/greedy", "../wasm/");
+if (!(await Promise.all(["greedy_rs_wasm.js", "greedy_rs_wasm_bg.wasm"].map((file) => exists(new URL(file, greedy))))).every(Boolean)) {
+  execFileSync(process.execPath, [fileURLToPath(beside("@neurodesk/greedy", "../scripts/build-wasm.mjs"))], { stdio: "inherit" });
+}
+await stage("greedy-wasm", greedy);

@@ -7,7 +7,8 @@
 // VOXNORMWEB_RAW_SYNTHSEG_VOXEL=1.5 runs SynthSeg at 1.5 mm, which tests every step but does not
 // give nm_pipeline's tissue maps. On a machine
 // without internet (a cluster node), VOXNORMWEB_MODEL_CACHE names a folder holding the pinned
-// Hugging Face files at their URL paths; the test serves them from there.
+// Hugging Face files at their URL paths; the test serves them from there. VOXNORMWEB_RAW_THREADS
+// fills Advanced settings → Threads (empty: all the threads the browser reports).
 import { test, expect } from "@playwright/test";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -34,6 +35,7 @@ const SEX = process.env.VOXNORMWEB_RAW_SEX;
 const HOURS = Number(process.env.VOXNORMWEB_RAW_HOURS || 3);
 const MODEL_CACHE = process.env.VOXNORMWEB_MODEL_CACHE;
 const SYNTHSEG_VOXEL = process.env.VOXNORMWEB_RAW_SYNTHSEG_VOXEL;
+const THREADS = process.env.VOXNORMWEB_RAW_THREADS;
 // VOXNORMWEB_RAW_KEEP=1: also save raw_intermediate.zip, the UKB-space maps and every intermediate.
 const KEEP = process.env.VOXNORMWEB_RAW_KEEP === "1";
 
@@ -78,6 +80,7 @@ test.describe("raw DWI + T1", () => {
     await page.locator("#advancedSettings > summary").click();
     await page.locator("#storeUrl").fill(`http://127.0.0.1:${server.address().port}/`);
     await page.locator("#storeUrl").dispatchEvent("change");
+    if (THREADS) await page.locator("#threads").fill(THREADS);
     await expect(page.locator("#runButton")).toBeEnabled();
     await page.locator("#runButton").click();
     // Log each status change with its time, so a slow or failed step shows where it stopped.

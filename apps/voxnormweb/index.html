@@ -104,6 +104,12 @@
               </label>
               <p id="storeInfo" class="nd-file-info" hidden></p>
               <button id="clearCacheButton" class="nd-btn nd-btn-secondary" type="button">Clear cached models</button>
+              <div class="nd-field">
+                <label for="threads">Threads
+                  <span class="nd-info-icon" tabindex="0" aria-label="About threads">i<span class="nd-info-tooltip">How many CPU threads raw-data preprocessing may use. Empty means all the threads this device reports. Use fewer to keep the computer responsive during a run. Each step uses as many as it can: SynthStrip, shoreline (at most 8), the DTI and NODDI fits and greedy; N4, denoising, BET and PyHySCO use one.</span></span>
+                </label>
+                <input id="threads" type="number" min="1" step="1" inputmode="numeric" />
+              </div>
             </div>
           </details>
           <button id="runButton" class="nd-btn nd-btn-primary" type="button" disabled>Compute z-maps</button>

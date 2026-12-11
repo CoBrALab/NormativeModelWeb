@@ -1,7 +1,8 @@
 // The pipeline worker: builds the browser tools (browser-tools.js) and runs the raw pipeline
 // (@neurodesk/voxnormweb/pipeline) off the page. The page cancels by terminating it.
 //   in:  { urls, inputs, templates, settings }  asset URLs; runRawPipeline's inputs and template
-//        bytes; settings.synthsegVoxelSizeMm and settings.keepIntermediate (testing only)
+//        bytes; settings.threads, the thread budget; settings.synthsegVoxelSizeMm and
+//        settings.keepIntermediate (testing only)
 //   out: { step: { id, state, seconds } } and { log } while it runs,
 //        then { result: { maps, timings, intermediate? } } (volumes as NIfTI bytes, transforms as
 //        text) or { error }
@@ -11,7 +12,7 @@ import { browserTools } from "./browser-tools.js";
 self.onmessage = async ({ data: { urls, inputs, templates, settings = {} } }) => {
   const onLog = (line) => self.postMessage({ log: String(line) });
   try {
-    const tools = await browserTools({ urls, synthsegVoxelSizeMm: settings.synthsegVoxelSizeMm, onLog });
+    const tools = await browserTools({ urls, threads: settings.threads, synthsegVoxelSizeMm: settings.synthsegVoxelSizeMm, onLog });
     const result = await runRawPipeline({
       inputs,
       templates,

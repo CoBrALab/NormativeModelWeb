@@ -46,7 +46,7 @@ import {
   type SubjectMap,
   type TissueCovariate,
 } from "@neurodesk/voxnormweb";
-import { APP, DEFAULT_STORE_URL, Z_DISPLAY_LIMIT, Z_LIMIT_RANGE, parseZLimit } from "./config.ts";
+import { APP, DEFAULT_STORE_URL, Z_DISPLAY_LIMIT, Z_LIMIT_RANGE, parseThreads, parseZLimit } from "./config.ts";
 import { cachingFetch, clearModelCache, pruneOldCaches } from "./model-store/persistent-cache.ts";
 import { createZViewer } from "./viewer.ts";
 import { acquisitionFromSidecar, addRawFiles, defaultCorrection, missingForRun, sortRawFiles, type Correction, type RawFiles } from "./raw/inputs.ts";
@@ -188,7 +188,7 @@ const markerInputs = () => inputs.filter((i): i is InputMap & { role: Marker } =
 const tissueInput = (name: TissueCovariate) => inputs.find((i) => i.role === name);
 
 function refreshActions() {
-  const inputsReady = rawMode() ? rawMissing().length === 0 : markerInputs().length > 0 && TISSUE_COVARIATES.every(tissueInput);
+  const inputsReady = rawMode() ? rawMissing().length === 0 && rawThreads() !== null : markerInputs().length > 0 && TISSUE_COVARIATES.every(tissueInput);
   const ready = !running && storeSource && uiCovariates() && inputsReady;
   ($("runButton") as HTMLButtonElement).disabled = !ready;
 }
@@ -196,7 +196,7 @@ function refreshActions() {
 /** While scoring, nothing that feeds the run may change. */
 function setBusy(busy: boolean) {
   for (const id of ["imageInput", "backgroundInput", "clearBackgroundButton", "storeFolder", "storeUrl", "age", "sex", "clearCacheButton",
-    "modeRaw", "modeMaps", "rawInput", "clearRawButton", "peDirection", "readoutTime", "correction"]) ($(id) as HTMLInputElement).disabled = busy;
+    "modeRaw", "modeMaps", "rawInput", "clearRawButton", "peDirection", "readoutTime", "correction", "threads"]) ($(id) as HTMLInputElement).disabled = busy;
   for (const select of $("mapList").querySelectorAll("select")) select.disabled = busy;
   exampleControl.setDisabled(busy);
   refreshActions();
@@ -627,6 +627,14 @@ const rawSettings = () => {
     correction: ($("correction") as HTMLSelectElement).value as Correction,
   };
 };
+/** The threads the device reports: the default and the most the Threads box takes. */
+function deviceThreads(): number {
+  return Math.max(1, navigator.hardwareConcurrency || 1);
+}
+/** The Threads box as a budget, or null when it holds something else than 1 to deviceThreads(). */
+function rawThreads(): number | null {
+  return parseThreads(($("threads") as HTMLInputElement).value, deviceThreads());
+}
 function rawMissing(): string[] {
   return rawFiles ? missingForRun(rawFiles, rawSettings()) : ["the T1 and the DWI series"];
 }
@@ -732,6 +740,7 @@ async function guardedRaw(cov: Covariates): Promise<RunResult> {
         ...(settings.correction === "reverse" && files.reverse ? { reverseB0: await bytes(files.reverse), ...(files.reverseBval ? { reverseBval: await files.reverseBval.text() } : {}) } : {}),
       },
       templates,
+      threads: rawThreads() ?? 1,
       signal: controller.signal,
       onStep: (label, fraction, seconds) => {
         progress.setProgress(fraction);
@@ -786,6 +795,14 @@ $("runButton").addEventListener("click", () => {
 });
 for (const id of ["modeRaw", "modeMaps"]) $(id).addEventListener("change", showMode);
 for (const id of ["peDirection", "readoutTime", "correction"]) $(id).addEventListener("input", refreshActions);
+($("threads") as HTMLInputElement).max = String(deviceThreads());
+($("threads") as HTMLInputElement).placeholder = `${deviceThreads()} (all)`;
+$("threads").addEventListener("input", () => {
+  const valid = rawThreads() !== null;
+  $("threads").setAttribute("aria-invalid", String(!valid));
+  if (!valid) status(`Threads: enter a whole number from 1 to ${deviceThreads()}, or leave it empty for all`, true);
+  refreshActions();
+});
 $("rawInput").addEventListener("change", (event) => {
   const target = event.target as HTMLInputElement;
   const files = Array.from(target.files ?? []);

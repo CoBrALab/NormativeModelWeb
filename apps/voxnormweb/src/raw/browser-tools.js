@@ -1,8 +1,9 @@
 // The raw pipeline's tools in the browser: the same set as the Node validation tools
 // (packages/voxnormweb/validation/raw-pipeline/node-tools.mjs), built from each neurodesk
 // package's browser entry. They run inside the pipeline worker (worker.js); the tools that need
-// more threads start their own workers. `urls` holds the asset and worker URLs the page resolves
-// (see pipeline.ts), because some are staged in public/ and others are bundled.
+// more threads start their own workers, as many as threads.js gives them from the user's budget.
+// `urls` holds the asset and worker URLs the page resolves (see pipeline.ts), because some are
+// staged in public/ and others are bundled.
 import * as ort from "onnxruntime-web/webgpu";
 import ortWasm from "onnxruntime-web/ort-wasm-simd-threaded.asyncify.wasm?url";
 import ortModule from "onnxruntime-web/ort-wasm-simd-threaded.asyncify.mjs?url";
@@ -22,15 +23,17 @@ import sdcWasm from "@neurodesk/sdc/wasm?url";
 import { PRIOR_FILES, correctSusceptibility } from "@neurodesk/sdc/syn";
 import { browserRuntime as synRuntime } from "@neurodesk/sdc/syn/browser";
 import { brainMask } from "@neurodesk/runtime-support/mindgrab";
-import { loadShoreline, runShoreline, threadCount } from "@neurodesk/shoreline";
+import { loadShoreline, runShoreline } from "@neurodesk/shoreline";
 import { loadNoddi } from "@neurodesk/noddi";
 import noddiWasm from "@neurodesk/noddi/wasm?url";
 import { fitVolume } from "@neurodesk/noddi/fit-pool";
-import * as greedyGlue from "@neurodesk/greedy/wasm-single";
+import * as greedySingle from "@neurodesk/greedy/wasm-single";
+import { loadGreedy } from "@neurodesk/greedy";
 import { a01N4Arguments, SYNTHSEG_OPTIONS } from "@neurodesk/voxnormweb/pipeline/settings";
 import { SYNTHSEG_BYTES_PER_VOXEL, SYNTHSEG_MAX_VOXELS } from "@neurodesk/voxnormweb/pipeline/t1";
 import { readVolume, writeNifti } from "@neurodesk/voxnormweb/pipeline";
 import sdcPrior from "./sdc-prior.json";
+import { describePlan, threadPlan } from "./threads.js";
 
 const fetchBytes = async (url, what) => {
   const response = await fetch(url);
@@ -65,17 +68,21 @@ async function synthsegMaxVoxels() {
 }
 
 /**
- * @param urls { n4Module, shorelineThreads, shorelineSingle, bet, mindgrab, fitWorker, dtifitWorker,
- *   registrationWorker, denoiseWorker, n4Worker, fieldFit } absolute URLs
+ * @param urls { n4Module, shorelineThreads, shorelineSingle, greedyThreads, bet, mindgrab, fitWorker,
+ *   dtifitWorker, registrationWorker, denoiseWorker, n4Worker, fieldFit } absolute URLs
+ * @param threads the thread budget (Advanced settings), spent as threads.js plans
  */
-export async function browserTools({ urls, synthsegVoxelSizeMm = 1, onLog = () => {} }) {
+export async function browserTools({ urls, threads = 1, synthsegVoxelSizeMm = 1, onLog = () => {} }) {
   const maxVoxels = await synthsegMaxVoxels();
   if (synthsegVoxelSizeMm !== 1) onLog(`SynthSeg at ${synthsegVoxelSizeMm} mm (testing setting): the tissue maps will not match nm_pipeline's`);
-  const workers = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1));
-  const greedy = await (async () => {
-    await greedyGlue.default();
-    return greedyGlue;
-  })();
+  const isolated = self.crossOriginIsolated === true && typeof SharedArrayBuffer !== "undefined";
+  const plan = threadPlan({ threads, isolated });
+  onLog(describePlan(threads, plan, isolated));
+  // The threaded build's thread pool lives as long as this worker; one thread runs the
+  // single-threaded build, which gives the same bytes (greedy's reductions do not depend on threads).
+  const greedy = plan.greedy > 1
+    ? await loadGreedy(urls.greedyThreads, plan.greedy)
+    : await greedySingle.default().then(() => greedySingle);
   const { default: createN4Module } = await import(/* @vite-ignore */ urls.n4Module);
   const n4 = await createN4({ createModule: createN4Module, buildArguments: a01N4Arguments, onLog });
   const denoiseOnce = (image, noiseModel) => new Promise((resolve, reject) => {
@@ -115,7 +122,7 @@ export async function browserTools({ urls, synthsegVoxelSizeMm = 1, onLog = () =
     synthsegVoxelSizeMm,
     async synthstrip(volume) {
       ort.env.wasm.wasmPaths = { wasm: ortWasm, mjs: ortModule };
-      ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1;
+      ort.env.wasm.numThreads = plan.synthstrip;
       const asset = SYNTHSTRIP_NOCSF_MODEL;
       const result = await runSynthstrip({
         volume: { dims: volume.dims, affine: volume.affine, data: volume.data },
@@ -172,6 +179,7 @@ export async function browserTools({ urls, synthsegVoxelSizeMm = 1, onLog = () =
         n4Kernel: { module: urls.n4Module },
         fieldFit: urls.fieldFit,
         mindgrab,
+        workers: plan.syn,
       });
       const result = await correctSusceptibility({
         dwi, bval, bvec, sidecar: null, fileName: "dwi.nii", t1w: t1, t1wMask: t1Mask, prior,
@@ -181,19 +189,19 @@ export async function browserTools({ urls, synthsegVoxelSizeMm = 1, onLog = () =
       return (await readVolume(result.files[result.names.field])).data;
     },
     async shoreline({ files, args }) {
-      shoreline ??= await loadShoreline({ threadsUrl: urls.shorelineThreads, singleUrl: urls.shorelineSingle, threads: threadCount() });
+      shoreline ??= await loadShoreline({ threadsUrl: urls.shorelineThreads, singleUrl: urls.shorelineSingle, threads: plan.shoreline });
       return runShoreline({ api: shoreline.api, files, args, onLog });
     },
     async fitDti({ volume, bvals, bvecs, mask }) {
       const maps = await fitVolume({
         input: fitInput({ volume, bvals, bvecs }), mask: binaryMask(mask), tensorFit: "niimath-dtifit", noddi: false,
-        dtifit: (selected) => runDtifitWorker(urls.dtifitWorker, selected), spawn: spawnFit, workers,
+        dtifit: (selected) => runDtifitWorker(urls.dtifitWorker, selected), spawn: spawnFit, workers: plan.fits,
       });
       return { FA: maps.tensor.FA, MD: maps.tensor.MD };
     },
     async fitNoddi({ volume, bvals, bvecs, mask }) {
       const maps = await fitVolume({
-        input: fitInput({ volume, bvals, bvecs }), mask: binaryMask(mask), tensorFit: "ols", noddi: true, method: "amico", spawn: spawnFit, workers,
+        input: fitInput({ volume, bvals, bvecs }), mask: binaryMask(mask), tensorFit: "ols", noddi: true, method: "amico", spawn: spawnFit, workers: plan.fits,
       });
       return { ICVF: maps.noddi.ICVF, ISOVF: maps.noddi.ISOVF, OD: maps.noddi.OD };
     },
