@@ -99,6 +99,10 @@ test("the z-map is written on the map's own grid, 0 where not scored", async () 
   assert.deepEqual(Float32Array.from(back.data), expected);
 });
 
+if (process.env.NORMATIVE_TEMPLATE_NIFTI && !process.env.VOXNORMWEB_TEMPLATE_NIFTI) {
+  throw new Error("NORMATIVE_TEMPLATE_NIFTI was renamed to VOXNORMWEB_TEMPLATE_NIFTI; update your environment.");
+}
+
 // A real template-space image, e.g. proc_nm's templates/tissue/avg.020_2mm (as NIfTI).
 const TEMPLATE = process.env.VOXNORMWEB_TEMPLATE_NIFTI;
 const STORE = process.env.NMZARR_STORE;

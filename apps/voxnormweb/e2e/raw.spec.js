@@ -13,6 +13,20 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { serveStore } from "./serve-store.mjs";
 
+for (const [oldName, newName] of [
+  ["NORMATIVE_RAW_SESSION", "VOXNORMWEB_RAW_SESSION"],
+  ["NORMATIVE_RAW_AGE", "VOXNORMWEB_RAW_AGE"],
+  ["NORMATIVE_RAW_SEX", "VOXNORMWEB_RAW_SEX"],
+  ["NORMATIVE_RAW_HOURS", "VOXNORMWEB_RAW_HOURS"],
+  ["NORMATIVE_MODEL_CACHE", "VOXNORMWEB_MODEL_CACHE"],
+  ["NORMATIVE_RAW_SYNTHSEG_VOXEL", "VOXNORMWEB_RAW_SYNTHSEG_VOXEL"],
+  ["NORMATIVE_RAW_KEEP", "VOXNORMWEB_RAW_KEEP"],
+]) {
+  if (process.env[oldName] && !process.env[newName]) {
+    throw new Error(`${oldName} was renamed to ${newName}; update your environment.`);
+  }
+}
+
 const SESSION = process.env.VOXNORMWEB_RAW_SESSION;
 const STORE = process.env.NMZARR_STORE;
 const AGE = process.env.VOXNORMWEB_RAW_AGE;

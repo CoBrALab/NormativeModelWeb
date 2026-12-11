@@ -14,6 +14,15 @@ import { loadSubjectMap } from "../src/subject-image/index.js";
 import { folderDirectory } from "../src/node.js";
 import { referenceSessions } from "./reference-sessions.js";
 
+for (const [oldName, newName] of [
+  ["NORMATIVE_E2E_DIR", "VOXNORMWEB_E2E_DIR"],
+  ["NORMATIVE_E2E_SESSIONS", "VOXNORMWEB_E2E_SESSIONS"],
+]) {
+  if (process.env[oldName] && !process.env[newName]) {
+    throw new Error(`${oldName} was renamed to ${newName}; update your environment.`);
+  }
+}
+
 const STORE = process.env.NMZARR_STORE;
 const DIR = process.env.VOXNORMWEB_E2E_DIR;
 const skip = STORE && DIR ? false : "set NMZARR_STORE and VOXNORMWEB_E2E_DIR";

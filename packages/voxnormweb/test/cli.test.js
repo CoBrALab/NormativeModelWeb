@@ -247,6 +247,10 @@ test("help and self-check", async () => {
   assert.equal((await cli(["self-check", "--age", "66"])).code, 2);
 });
 
+if (process.env.NORMATIVE_E2E_DIR && !process.env.VOXNORMWEB_E2E_DIR) {
+  throw new Error("NORMATIVE_E2E_DIR was renamed to VOXNORMWEB_E2E_DIR; update your environment.");
+}
+
 const STORE = process.env.NMZARR_STORE;
 const DIR = process.env.VOXNORMWEB_E2E_DIR;
 test("whole brain through the command line matches nm_pipeline's apply-ukb z-maps", { skip: STORE && DIR ? false : "set NMZARR_STORE and VOXNORMWEB_E2E_DIR", timeout: 900000 }, async () => {

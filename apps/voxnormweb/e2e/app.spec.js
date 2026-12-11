@@ -9,6 +9,10 @@ import { loadSubjectMap } from "@neurodesk/voxnormweb";
 import { serveStore } from "./serve-store.mjs";
 import { referenceSessions } from "../../../packages/voxnormweb/test/reference-sessions.js";
 
+if (process.env.NORMATIVE_E2E_DIR && !process.env.VOXNORMWEB_E2E_DIR) {
+  throw new Error("NORMATIVE_E2E_DIR was renamed to VOXNORMWEB_E2E_DIR; update your environment.");
+}
+
 const STORE = process.env.NMZARR_STORE;
 const DIR = process.env.VOXNORMWEB_E2E_DIR;
 

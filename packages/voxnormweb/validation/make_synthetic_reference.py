@@ -43,7 +43,7 @@ import pandas as pd
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))  # python -I leaves the script's folder off sys.path
-import nm03
+import nm03  # noqa: E402
 
 warnings.filterwarnings("ignore")
 
