@@ -629,11 +629,14 @@ const rawSettings = () => {
 };
 /** The threads the device reports: the default and the most the Threads box takes. */
 function deviceThreads(): number {
-  return Math.max(1, navigator.hardwareConcurrency || 1);
+  return Math.max(1, Math.floor(navigator.hardwareConcurrency || 1));
 }
 /** The Threads box as a budget, or null when it holds something else than 1 to deviceThreads(). */
 function rawThreads(): number | null {
-  return parseThreads(($("threads") as HTMLInputElement).value, deviceThreads());
+  const box = $("threads") as HTMLInputElement;
+  // Malformed text in a number box ("1e", "-") reads as "", which would mean all threads.
+  if (box.validity.badInput) return null;
+  return parseThreads(box.value, deviceThreads());
 }
 function rawMissing(): string[] {
   return rawFiles ? missingForRun(rawFiles, rawSettings()) : ["the T1 and the DWI series"];
@@ -647,6 +650,7 @@ function showMode() {
   $("rawMode").inert = !raw;
   $("mapsMode").hidden = raw;
   $("mapsMode").inert = raw;
+  $("threadsField").hidden = !raw;
   refreshActions();
 }
 
@@ -716,6 +720,8 @@ async function guardedRaw(cov: Covariates): Promise<RunResult> {
   const files = rawFiles;
   const missing = rawMissing();
   if (!files || missing.length) throw new Error(`Still needed: ${missing.join("; ")}`);
+  const threads = rawThreads();
+  if (threads === null) throw new Error(`Threads: enter a whole number from 1 to ${deviceThreads()}`);
   const settings = rawSettings();
   const controller = new AbortController();
   running = controller;
@@ -740,7 +746,7 @@ async function guardedRaw(cov: Covariates): Promise<RunResult> {
         ...(settings.correction === "reverse" && files.reverse ? { reverseB0: await bytes(files.reverse), ...(files.reverseBval ? { reverseBval: await files.reverseBval.text() } : {}) } : {}),
       },
       templates,
-      threads: rawThreads() ?? 1,
+      threads,
       signal: controller.signal,
       onStep: (label, fraction, seconds) => {
         progress.setProgress(fraction);
@@ -797,10 +803,12 @@ for (const id of ["modeRaw", "modeMaps"]) $(id).addEventListener("change", showM
 for (const id of ["peDirection", "readoutTime", "correction"]) $(id).addEventListener("input", refreshActions);
 ($("threads") as HTMLInputElement).max = String(deviceThreads());
 ($("threads") as HTMLInputElement).placeholder = `${deviceThreads()} (all)`;
+// The box's own message, not the status line, so a fixed value leaves nothing stale behind.
 $("threads").addEventListener("input", () => {
   const valid = rawThreads() !== null;
   $("threads").setAttribute("aria-invalid", String(!valid));
-  if (!valid) status(`Threads: enter a whole number from 1 to ${deviceThreads()}, or leave it empty for all`, true);
+  $("threadsError").hidden = valid;
+  $("threadsError").textContent = valid ? "" : `Enter a whole number from 1 to ${deviceThreads()}, or leave it empty for all.`;
   refreshActions();
 });
 $("rawInput").addEventListener("change", (event) => {

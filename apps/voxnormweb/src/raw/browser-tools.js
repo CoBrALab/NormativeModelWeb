@@ -78,7 +78,7 @@ export async function browserTools({ urls, threads = 1, synthsegVoxelSizeMm = 1,
   if (synthsegVoxelSizeMm !== 1) onLog(`SynthSeg at ${synthsegVoxelSizeMm} mm (testing setting): the tissue maps will not match nm_pipeline's`);
   const isolated = self.crossOriginIsolated === true && typeof SharedArrayBuffer !== "undefined";
   const plan = threadPlan({ threads, isolated });
-  onLog(describePlan(threads, plan, isolated));
+  onLog(describePlan(plan));
   // The threaded build's thread pool lives as long as this worker; one thread runs the
   // single-threaded build, which gives the same bytes (greedy's reductions do not depend on threads).
   const greedy = plan.greedy > 1
@@ -194,16 +194,17 @@ export async function browserTools({ urls, threads = 1, synthsegVoxelSizeMm = 1,
       shoreline ??= await loadShoreline({ threadsUrl: urls.shorelineThreads, singleUrl: urls.shorelineSingle, threads: plan.shoreline });
       return runShoreline({ api: shoreline.api, files, args, onLog });
     },
+    // One niimath dtifit worker: without NODDI, fitVolume returns before its chunk workers.
     async fitDti({ volume, bvals, bvecs, mask }) {
       const maps = await fitVolume({
         input: fitInput({ volume, bvals, bvecs }), mask: binaryMask(mask), tensorFit: "niimath-dtifit", noddi: false,
-        dtifit: (selected) => runDtifitWorker(urls.dtifitWorker, selected), spawn: spawnFit, workers: plan.fits,
+        dtifit: (selected) => runDtifitWorker(urls.dtifitWorker, selected),
       });
       return { FA: maps.tensor.FA, MD: maps.tensor.MD };
     },
     async fitNoddi({ volume, bvals, bvecs, mask }) {
       const maps = await fitVolume({
-        input: fitInput({ volume, bvals, bvecs }), mask: binaryMask(mask), tensorFit: "ols", noddi: true, method: "amico", spawn: spawnFit, workers: plan.fits,
+        input: fitInput({ volume, bvals, bvecs }), mask: binaryMask(mask), tensorFit: "ols", noddi: true, method: "amico", spawn: spawnFit, workers: plan.noddi,
       });
       return { ICVF: maps.noddi.ICVF, ISOVF: maps.noddi.ISOVF, OD: maps.noddi.OD };
     },

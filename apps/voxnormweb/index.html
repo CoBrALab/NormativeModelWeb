@@ -104,11 +104,12 @@
               </label>
               <p id="storeInfo" class="nd-file-info" hidden></p>
               <button id="clearCacheButton" class="nd-btn nd-btn-secondary" type="button">Clear cached models</button>
-              <div class="nd-field">
+              <div class="nd-field" id="threadsField" hidden>
                 <label for="threads">Threads
-                  <span class="nd-info-icon" tabindex="0" aria-label="About threads">i<span class="nd-info-tooltip">How many CPU threads raw-data preprocessing may use. Empty means all the threads this device reports. Use fewer to keep the computer responsive during a run. Each step uses as many as it can: SynthStrip, denoising (in slabs), shoreline (at most 8), the DTI and NODDI fits and greedy; N4, BET and PyHySCO use one.</span></span>
+                  <span class="nd-info-icon" tabindex="0" aria-label="About threads">i<span class="nd-info-tooltip">How many CPU threads raw-data preprocessing may use. Empty means all the threads this device reports. Use fewer to keep the computer responsive during a run. Each step uses as many as it can: SynthStrip, denoising (in slabs), the NODDI fit, shoreline (at most 8) and greedy (at most 8); SyN-SDC runs up to two registrations at once. N4, BET, PyHySCO and the DTI fit use one, and MindGrab (SyN-SDC's EPI mask) sizes its own pool.</span></span>
                 </label>
-                <input id="threads" type="number" min="1" step="1" inputmode="numeric" />
+                <input id="threads" type="number" min="1" step="1" inputmode="numeric" aria-describedby="threadsError" />
+                <p id="threadsError" class="nd-message error" role="alert" hidden></p>
               </div>
             </div>
           </details>
