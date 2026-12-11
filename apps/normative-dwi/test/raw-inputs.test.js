@@ -1,7 +1,7 @@
 // The raw-data mode's file sorting and readiness rules. Needs no data.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { acquisitionFromSidecar, defaultCorrection, missingForRun, sortRawFiles } from "../src/raw/inputs.ts";
+import { acquisitionFromSidecar, addRawFiles, defaultCorrection, missingForRun, sortRawFiles } from "../src/raw/inputs.ts";
 
 const file = (name) => new File([""], name);
 
@@ -49,4 +49,27 @@ test("a run lists what it still needs", () => {
   assert.deepEqual(missingForRun(sorted, { direction: "", readout: null, correction: "syn" }), ["the phase-encoding direction", "the total readout time"]);
   assert.deepEqual(missingForRun(sorted, { direction: "j", readout: null, correction: "none" }), [], "no correction needs no readout time");
   assert.equal(missingForRun(sorted, { direction: "j", readout: 0.05, correction: "reverse" }).length, 1);
+});
+
+test("a BIDS field map *_epi without a .bval is the reverse image when there is no second series", () => {
+  const files = ["sub-01_T1w.nii.gz", "sub-01_dwi.nii.gz", "sub-01_dwi.bval", "sub-01_dwi.bvec", "sub-01_dir-PA_epi.nii.gz", "sub-01_dir-PA_epi.json"].map(file);
+  const sorted = sortRawFiles(files, new Map([[files[2], 65]]));
+  assert.equal(sorted.t1?.name, "sub-01_T1w.nii.gz", "the field map is not taken for the T1");
+  assert.equal(sorted.reverse?.name, "sub-01_dir-PA_epi.nii.gz");
+  assert.equal(sorted.reverseBval, null);
+  assert.deepEqual(sorted.unused, []);
+  assert.equal(defaultCorrection(sorted), "reverse");
+});
+
+test("picks add up: the T1 from anat/, then the series from dwi/", () => {
+  const anat = [file("sub-01_T1w.nii.gz")];
+  const dwi = ["sub-01_dwi.nii.gz", "sub-01_dwi.bval", "sub-01_dwi.bvec"].map(file);
+  const all = addRawFiles(addRawFiles([], anat), dwi);
+  const sorted = sortRawFiles(all, new Map([[dwi[1], 65]]));
+  assert.equal(sorted.t1?.name, "sub-01_T1w.nii.gz");
+  assert.equal(sorted.dwi?.name, "sub-01_dwi.nii.gz");
+  const again = addRawFiles(all, [file("sub-01_T1w.nii.gz")]);
+  assert.equal(again.length, 4, "a file of the same name replaces the earlier one");
+  const other = sortRawFiles(addRawFiles(all, [file("sub-02_T1w.nii.gz")]), new Map([[dwi[1], 65]]));
+  assert.equal(other.t1?.name, "sub-02_T1w.nii.gz", "the T1 added last is used");
 });

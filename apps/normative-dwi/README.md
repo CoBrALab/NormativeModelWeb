@@ -1,8 +1,9 @@
 # Normative DWI
 
-Normative DWI scores one person's diffusion microstructure maps against voxelwise normative models of the UK Biobank population and writes a z-score map for each. Everything runs in the browser: the maps are never uploaded, and the only download is the model store.
+Normative DWI scores one person's diffusion microstructure maps against voxelwise normative models of the UK Biobank population and writes a z-score map for each. It starts from raw DWI and T1 data or from maps already in UK Biobank space. Everything runs in the browser: the data are never uploaded, and the only downloads are the model store and, for raw data, pinned model files.
 
-- **Inputs:**
+- **Raw data** (*Raw DWI and T1*): see [Raw data](#raw-data).
+- **Inputs** (*Maps in UK Biobank space*):
   - FA and MD (DTI), and ICVF, ISOVF and OD (NODDI) maps, any subset (ISOVF needs FA too: it is scored only where FA is a number other than 0), processed as in nm_pipeline and on the UK Biobank 2 mm grid (97×115×97);
   - the subject's SynthSeg CSF and white-matter probability maps (`probCSF`, `probWM`) on the same grid, which are required;
   - the subject's age and sex.
@@ -23,6 +24,30 @@ Normative DWI scores one person's diffusion microstructure maps against voxelwis
 - **Command line:** [`@neurodesk/normative-dwi`](../../packages/normative-dwi/README.md) holds the store reader, the CPU kernel and the image I/O this app uses. Its `normative-dwi` command line writes the same z-maps from a local store folder.
 
 Terms are defined in [docs/GLOSSARY.md](docs/GLOSSARY.md).
+
+## Raw data
+
+Drop or pick, in one go or in turn (for example `anat/`, then `dwi/`):
+
+- the DWI series with its `.bval`, `.bvec` and BIDS `.json` (the phase-encoding direction and total readout time come from the sidecar, or are entered by hand);
+- a T1-weighted image (`*_T1w`, or the one other image);
+- optionally a reverse phase-encoding image: a second, shorter series with its `.bval`, or a BIDS field map `*_epi` (its first volume is the b0). It must be on the series' grid.
+
+The page runs [`runRawPipeline`](../../packages/normative-dwi/src/pipeline/index.js) in a worker, with each neurodesk package's browser build as its tools (`src/raw/browser-tools.js`), then scores the maps it makes as in maps mode. The UK Biobank-space T1 becomes the viewer's background, for checking the registration.
+
+| Stage | Tools |
+|---|---|
+| T1 | SynthStrip (no CSF), N4, Rician denoising, SynthSeg (WebGPU) |
+| Susceptibility field | PyHySCO with the reverse image; otherwise SyN-SDC with the T1; or none |
+| Eddy currents and motion | shoreline, with the field |
+| Fits | DTI (niimath dtifit) and NODDI (AMICO), in BET masks |
+| Registration | greedy: FA → T1 rigid, then T1 + FA → UK Biobank affine and deformable |
+
+- **WebGPU** is needed for SynthSeg. Its largest GPU buffer is 288 bytes per padded voxel, so a whole 1 mm head (about 4 GiB) does not fit: SynthSeg runs on a crop around the brain that keeps its 32-voxel grid and intensity rescale, sized to the device's buffer limit. A brain too large even for that is refused right after SynthStrip.
+- **Templates:** the four UK Biobank templates nm_pipeline registers to ship with the app ([`assets/`](assets/README.md)).
+- **Time:** about 20 minutes on one ADNI session in headless Chromium without a GPU; the denoising, the fits and the registration take most of it.
+- **Fidelity:** every step but SynthSeg gives the Node pipeline's output exactly; how the Node pipeline compares with nm_pipeline is in [validation/raw-pipeline](../../packages/normative-dwi/validation/raw-pipeline/README.md).
+- **Testing settings** (page address, never set by the app): `?synthsegVoxelSize=1.5` runs SynthSeg at 1.5 mm for software WebGPU, whose 1 GiB buffers are too small at 1 mm (its tissue maps do not match nm_pipeline's); `?keepIntermediate` downloads every intermediate as one zip.
 
 ## Model store
 

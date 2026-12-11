@@ -27,7 +27,8 @@ await stage("n4", beside("@neurodesk/n4/module", "./"), ["n4-bias.mjs", "n4-bias
 await stage("bet", beside("@neurodesk/brain-extraction/bet", "../wasm/"), ["bet.wasm", "LICENSE"]);
 // Built only when missing, so machines without Rust can reuse a copy; raw mode cannot work without it.
 const shoreline = beside("@neurodesk/shoreline", "../wasm/");
-if (!(await exists(new URL("single/shoreline_wasm_bg.wasm", shoreline)))) {
+const outputs = ["single", "threads"].flatMap((build) => [`${build}/shoreline_wasm.js`, `${build}/shoreline_wasm_bg.wasm`]);
+if (!(await Promise.all(outputs.map((file) => exists(new URL(file, shoreline))))).every(Boolean)) {
   execFileSync(process.execPath, [fileURLToPath(beside("@neurodesk/shoreline", "../scripts/build-wasm.mjs"))], { stdio: "inherit" });
 }
 await stage("shoreline-wasm", shoreline);

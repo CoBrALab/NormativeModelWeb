@@ -1,6 +1,6 @@
 # UK Biobank templates
 
-The raw-data mode registers each subject to these templates, as nm_pipeline does (`nm_pipeline/templates/UKB`). The app ships them as build assets.
+The raw-data mode registers each subject to these templates, as nm_pipeline does (`nm_pipeline/templates/UKB`). The app ships them as build assets (imported in `src/raw/pipeline.ts`).
 
 | File | Use |
 |---|---|

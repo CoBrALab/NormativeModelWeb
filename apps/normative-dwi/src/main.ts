@@ -49,7 +49,7 @@ import {
 import { APP, DEFAULT_STORE_URL, Z_DISPLAY_LIMIT, Z_LIMIT_RANGE, parseZLimit } from "./config.ts";
 import { cachingFetch, clearModelCache, pruneOldCaches } from "./model-store/persistent-cache.ts";
 import { createZViewer } from "./viewer.ts";
-import { acquisitionFromSidecar, defaultCorrection, missingForRun, sortRawFiles, type Correction, type RawFiles } from "./raw/inputs.ts";
+import { acquisitionFromSidecar, addRawFiles, defaultCorrection, missingForRun, sortRawFiles, type Correction, type RawFiles } from "./raw/inputs.ts";
 import { loadTemplates, runRawWorker } from "./raw/pipeline.ts";
 import examples from "../examples.json";
 
@@ -196,7 +196,7 @@ function refreshActions() {
 /** While scoring, nothing that feeds the run may change. */
 function setBusy(busy: boolean) {
   for (const id of ["imageInput", "backgroundInput", "clearBackgroundButton", "storeFolder", "storeUrl", "age", "sex", "clearCacheButton",
-    "modeRaw", "modeMaps", "rawInput", "peDirection", "readoutTime", "correction"]) ($(id) as HTMLInputElement).disabled = busy;
+    "modeRaw", "modeMaps", "rawInput", "clearRawButton", "peDirection", "readoutTime", "correction"]) ($(id) as HTMLInputElement).disabled = busy;
   for (const select of $("mapList").querySelectorAll("select")) select.disabled = busy;
   exampleControl.setDisabled(busy);
   refreshActions();
@@ -617,6 +617,7 @@ async function guardedRun(cov: Covariates, signal?: AbortSignal): Promise<RunRes
 // background, so the z-maps over it show how well the registration went.
 
 const rawMode = () => ($("modeRaw") as HTMLInputElement).checked;
+let rawPicked: File[] = [];
 let rawFiles: RawFiles | null = null;
 const rawSettings = () => {
   const readout = Number(($("readoutTime") as HTMLInputElement).value);
@@ -630,30 +631,40 @@ function rawMissing(): string[] {
   return rawFiles ? missingForRun(rawFiles, rawSettings()) : ["the T1 and the DWI series"];
 }
 
+// The inactive panel is hidden and inert, so page drops, the shell's handoff and the example
+// selector reach only the active mode's file input.
 function showMode() {
-  $("rawMode").hidden = !rawMode();
-  $("mapsMode").hidden = rawMode();
+  const raw = rawMode();
+  $("rawMode").hidden = !raw;
+  $("rawMode").inert = !raw;
+  $("mapsMode").hidden = raw;
+  $("mapsMode").inert = raw;
   refreshActions();
 }
 
-/** Sort dropped raw files and fill the acquisition fields from the series' sidecar. */
+/**
+ * Add picked or dropped raw files to the ones already chosen (so anat/ and dwi/ can be picked in
+ * turn), sort them, and fill the acquisition fields from a new series' sidecar.
+ */
 async function loadRaw(files: File[]) {
   if (running) throw new Error("Wait for the current run to finish, or cancel it.");
+  const all = addRawFiles(rawPicked, files);
   const counts = new Map<File, number>();
-  for (const file of files) if (/\.bval$/i.test(file.name)) counts.set(file, (await file.text()).trim().split(/\s+/).filter(Boolean).length);
-  const sorted = sortRawFiles(files, counts);
-  let sidecar: Record<string, unknown> | null = null;
-  if (sorted.sidecar) {
+  for (const file of all) if (/\.bval$/i.test(file.name)) counts.set(file, (await file.text()).trim().split(/\s+/).filter(Boolean).length);
+  const sorted = sortRawFiles(all, counts);
+  if (sorted.sidecar && sorted.sidecar !== rawFiles?.sidecar) {
+    let sidecar: Record<string, unknown> | null = null;
     try {
       sidecar = JSON.parse(await sorted.sidecar.text());
     } catch {
       status(`${sorted.sidecar.name} is not valid JSON; enter the acquisition fields`, true);
     }
+    const { direction, readout } = acquisitionFromSidecar(sidecar);
+    if (direction !== null) ($("peDirection") as HTMLSelectElement).value = direction;
+    if (readout !== null) ($("readoutTime") as HTMLInputElement).value = String(readout);
   }
-  const { direction, readout } = acquisitionFromSidecar(sidecar);
-  ($("peDirection") as HTMLSelectElement).value = direction ?? "";
-  ($("readoutTime") as HTMLInputElement).value = readout === null ? "" : String(readout);
-  ($("correction") as HTMLSelectElement).value = defaultCorrection(sorted);
+  if (sorted.dwi !== rawFiles?.dwi || sorted.reverse !== rawFiles?.reverse) ($("correction") as HTMLSelectElement).value = defaultCorrection(sorted);
+  rawPicked = all;
   rawFiles = sorted;
   const line = (label: string, file: File | null, extra = "") => `${label}: ${file ? file.name + extra : "—"}`;
   const volumes = sorted.bval ? ` (${counts.get(sorted.bval)} volumes)` : "";
@@ -665,6 +676,7 @@ async function loadRaw(files: File[]) {
     sorted.unused.length ? `Not used: ${sorted.unused.map((f) => f.name).join(", ")}` : "",
   ].filter(Boolean).join(" · ");
   $("rawDropZone").classList.add("has-files");
+  $("clearRawButton").hidden = false;
   const missing = rawMissing();
   status(missing.length ? `Raw data loaded · still needed: ${missing.join("; ")}` : "Raw data loaded · enter age and sex, then compute");
   refreshActions();
@@ -726,17 +738,25 @@ async function guardedRaw(cov: Covariates): Promise<RunResult> {
     const aborted = (error as Error).name === "AbortError";
     progress.end(aborted ? "Cancelled" : "Failed", { success: false });
     status(aborted ? "Cancelled" : (error as Error).message, !aborted);
+    setBusy(false);
     throw error;
   } finally {
+    // loadMaps and clearMaps refuse during a run; the controls stay disabled until scoring ends.
     running = null;
     progress.stopTimer();
     progress.setCancellable(false);
-    setBusy(false);
   }
-  const file = (name: string) => new File([maps[name] as Uint8Array<ArrayBuffer>], `maps_UKB_${name}.nii`);
-  clearMaps();
-  await loadMaps([...MARKERS, ...TISSUE_COVARIATES].filter((name) => maps[name]).map(file));
-  if (maps.t1) setBackground({ ...(await readBackground("maps_UKB_t1.nii", file("t1"))), file: file("t1") });
+  try {
+    const file = (name: string) => new File([maps[name] as Uint8Array<ArrayBuffer>], `maps_UKB_${name}.nii`);
+    clearMaps();
+    await loadMaps([...MARKERS, ...TISSUE_COVARIATES].filter((name) => maps[name]).map(file));
+    if (maps.t1) setBackground({ ...(await readBackground("maps_UKB_t1.nii", file("t1"))), file: file("t1") });
+  } catch (error) {
+    progress.end("Failed", { success: false });
+    status(`The preprocessed maps did not load: ${(error as Error).message}`, true);
+    setBusy(false);
+    throw error;
+  }
   return guardedRun(cov);
 }
 
@@ -755,6 +775,16 @@ $("rawInput").addEventListener("change", (event) => {
 bindFileDrop($("rawDropZone"), (files) => {
   void files.then((f) => (f.length ? loadRaw(f) : undefined)).catch((error) => status((error as Error).message, true));
 }, undefined, () => Boolean(running));
+$("clearRawButton").addEventListener("click", () => {
+  if (running) return;
+  rawPicked = [];
+  rawFiles = null;
+  $("rawFileList").hidden = true;
+  $("rawFileList").textContent = "";
+  $("rawDropZone").classList.remove("has-files");
+  $("clearRawButton").hidden = true;
+  refreshActions();
+});
 $("cancelButton").onclick = () => {
   exampleControl.cancel();
   running?.abort();
@@ -827,6 +857,8 @@ bindFileDrop($("dropZone"), (files) => {
 
 const exampleControl = createExampleSelector({
   examples,
+  // The maps panel only: its file input is the one "Load files…" and "Load folder…" open.
+  scope: $("mapsMode"),
   onStatus: status,
   onLoad: async (_example, { fetchFiles, assertCurrent, signal }) => {
     const files = await fetchFiles();

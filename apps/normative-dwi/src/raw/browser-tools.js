@@ -38,8 +38,8 @@ const fetchBytes = async (url, what) => {
   return new Uint8Array(await response.arrayBuffer());
 };
 
-/** Runs one message in a new module worker and resolves with its reply; for the fits' dtifit. */
-function once(url, message) {
+/** Runs dtifit-worker.js on one selection of volumes and resolves with its tensor maps. */
+function runDtifitWorker(url, message) {
   const worker = new Worker(url, { type: "module" });
   return new Promise((resolve, reject) => {
     worker.onerror = (event) => { worker.terminate(); reject(new Error(event.message || "A worker failed.")); };
@@ -187,7 +187,7 @@ export async function browserTools({ urls, synthsegVoxelSizeMm = 1, onLog = () =
     async fitDti({ volume, bvals, bvecs, mask }) {
       const maps = await fitVolume({
         input: fitInput({ volume, bvals, bvecs }), mask: binaryMask(mask), tensorFit: "niimath-dtifit", noddi: false,
-        dtifit: (selected) => once(urls.dtifitWorker, selected), spawn: spawnFit, workers,
+        dtifit: (selected) => runDtifitWorker(urls.dtifitWorker, selected), spawn: spawnFit, workers,
       });
       return { FA: maps.tensor.FA, MD: maps.tensor.MD };
     },
