@@ -13,8 +13,6 @@ export function writeNifti(volume: Pick<Volume, "dims" | "affine" | "data"> & { 
 export function voxelCount(volume: Pick<Volume, "dims">): number;
 /** `data` on `like`'s grid. */
 export function withData(like: Volume, data: Float32Array, frames?: number): Volume;
-/** The mask's box plus `marginMm` on each side, at the same world positions; null when the mask is empty. */
-export function cropToMask(volume: Volume, mask: Volume, marginMm: number): Volume | null;
 export function frame(volume: Volume, k: number): Volume;
 export function selectFrames(volume: Volume, indices: number[]): Volume;
 export function determinant3(matrix: number[][]): number;

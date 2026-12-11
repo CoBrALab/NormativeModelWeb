@@ -6,7 +6,7 @@ import test from "node:test";
 import { detectShells, padOddSlices, parseBvals, parseBvecs, parseGradients, planFits, roundToShells, volumesOf } from "../src/pipeline/dwi.js";
 import { comInit, maskedPercentile, runRawPipeline, STEPS } from "../src/pipeline/index.js";
 import { cropForSynthseg, histogramQuantile, normalizeT1, planSynthsegCrop, reorientToStd, SYNTHSEG_BYTES_PER_VOXEL, SYNTHSEG_MAX_VOXELS } from "../src/pipeline/t1.js";
-import { cropToMask, readVolume, toWorld, writeNifti } from "../src/pipeline/volume.js";
+import { readVolume, toWorld, writeNifti } from "../src/pipeline/volume.js";
 
 // One ADNI session's main series: b0 ×13, 500 ×6, 1000 ×48, 2000 ×60, with scanner jitter.
 const BVALS = [
@@ -291,26 +291,6 @@ test("runRawPipeline on one shell fits DTI only and gives FA and MD in UK Bioban
   assert.deepEqual(corrected.intermediate.field_hz.dims, [6, 6, 4]);
 });
 
-test("cropToMask keeps the mask's box plus the margin, at the same world positions", () => {
-  const dims = [10, 8, 6];
-  const affine = [[2, 0, 0, -10], [0, 2, 0, -8], [0, 0, 2, -6], [0, 0, 0, 1]];
-  const n = dims[0] * dims[1] * dims[2];
-  const data = Float32Array.from({ length: n }, (_, i) => i);
-  const mask = new Float32Array(n);
-  const at = (x, y, z) => x + dims[0] * (y + dims[1] * z);
-  mask[at(4, 3, 2)] = 1;
-  mask[at(5, 4, 2)] = 1;
-  const volume = { dims, affine, frames: 1, data };
-  const crop = cropToMask(volume, { dims, affine, frames: 1, data: mask }, 2); // 2 mm: one voxel
-  assert.deepEqual(crop.dims, [4, 4, 3]);
-  assert.deepEqual(crop.affine[0], [2, 0, 0, -10 + 2 * 3]);
-  assert.equal(crop.data[0], at(3, 2, 1));
-  assert.equal(crop.data[crop.data.length - 1], at(6, 5, 3));
-  const edge = cropToMask(volume, { dims, affine, frames: 1, data: mask }, 100);
-  assert.deepEqual(edge.dims, dims, "a margin past the grid is clipped");
-  assert.equal(cropToMask(volume, { dims, affine, frames: 1, data: new Float32Array(n) }, 2), null);
-});
-
 test("cropForSynthseg keeps SynthSeg's 32-voxel grid, its rescale, and the image when it fits", () => {
   const dims = [208, 240, 256];
   const affine = [[1, 0, 0, -100], [0, 1, 0, -120], [0, 0, 1, -110], [0, 0, 0, 1]];
@@ -350,4 +330,59 @@ test("planSynthsegCrop follows the device's buffer limit, and crops plainly at a
   assert.deepEqual(crop.dims, [160, 180, 160]);
   assert.deepEqual([0, 1, 2].map((a) => crop.affine[a][3]), [-80, -90, -60]);
   assert.equal(planSynthsegCrop(volume, maskVolume, { maxVoxels: SYNTHSEG_MAX_VOXELS, voxelSizeMm: 2 }), "whole", "a whole head at 2 mm fits 2 GiB");
+});
+
+test("planSynthsegCrop sizes images SynthSeg resamples (not 1 mm) as SynthSeg will", () => {
+  const maskOf = (volume, from, to) => {
+    const data = new Float32Array(volume.dims[0] * volume.dims[1] * volume.dims[2]);
+    const [X, Y] = volume.dims;
+    for (let z = from[2]; z < to[2]; z++) for (let y = from[1]; y < to[1]; y++) for (let x = from[0]; x < to[0]; x++) data[x + X * (y + Y * z)] = 1;
+    return { ...volume, data };
+  };
+  const iso = (dims, mm) => ({ dims, affine: [[mm, 0, 0, 0], [0, mm, 0, 0], [0, 0, mm, 0], [0, 0, 0, 1]], frames: 1, data: new Float32Array(dims[0] * dims[1] * dims[2]) });
+  // 0.8 mm: the whole head resamples to 240×256×167 (3528 MiB), too big; the brain (144×172×156 mm) and 10 mm fit.
+  const fine = iso([300, 320, 208], 0.8);
+  const plan = planSynthsegCrop(fine, maskOf(fine, [60, 50, 5], [240, 265, 200]));
+  assert.ok(plan && plan !== "whole", "a 0.8 mm brain is cropped, not refused");
+  // 1.2 mm: 180×192×180 resamples to 216×231×216 → 224×256×224 (3528 MiB), so it is not "whole".
+  const coarse = iso([180, 192, 180], 1.2);
+  const crop = planSynthsegCrop(coarse, maskOf(coarse, [30, 25, 20], [150, 168, 150]));
+  assert.notEqual(crop, "whole");
+});
+
+test("cropForSynthseg pads the percentiles in float32 and never over brain voxels", () => {
+  const dims = [208, 240, 256];
+  const affine = [[1, 0, 0, -100], [0, 1, 0, -120], [0, 0, 1, -110], [0, 0, 0, 1]];
+  const n = dims[0] * dims[1] * dims[2];
+  // Values whose percentiles float32 cannot hold exactly.
+  const data = Float32Array.from({ length: n }, (_, i) => 0.1 + ((i * 7919) % 1000) / 3);
+  const mask = new Float32Array(n);
+  const at = (x, y, z) => x + dims[0] * (y + dims[1] * z);
+  // A brain reaching the crop's last slices, where the high padding starts.
+  for (let z = 60; z < 255; z++) for (let y = 40; y < 200; y++) for (let x = 30; x < 170; x++) mask[at(x, y, z)] = 1;
+  const crop = cropForSynthseg({ dims, affine, frames: 1, data }, { dims, affine, frames: 1, data: mask });
+  const sorted = Float64Array.from(data).sort();
+  const percentile = (p) => {
+    const position = (p / 100) * (n - 1);
+    const below = Math.floor(position);
+    return sorted[below] + (position - below) * (sorted[below + 1] - sorted[below]);
+  };
+  const low = Math.fround(percentile(0.5));
+  const high = Math.fround(percentile(99.5));
+  const start = [0, 1, 2].map((a) => crop.affine[a][3] - affine[a][3]);
+  const [cx, cy, cz] = crop.dims;
+  let brain = 0;
+  let changed = 0;
+  let atHigh = 0;
+  for (let z = 0; z < cz; z++) for (let y = 0; y < cy; y++) for (let x = 0; x < cx; x++) {
+    const v = crop.data[x + cx * (y + cy * z)];
+    if (v >= high) atHigh++;
+    const X = start[0] + x, Y = start[1] + y, Z = start[2] + z;
+    if (X >= dims[0] || Y >= dims[1] || Z >= dims[2] || !mask[at(X, Y, Z)]) continue;
+    brain++;
+    if (v !== Math.fround(Math.min(high, Math.max(low, data[at(X, Y, Z)])))) changed++;
+  }
+  assert.ok(brain > 1e6);
+  assert.equal(changed, 0, "brain voxels keep their clipped values");
+  assert.ok(atHigh >= Math.ceil(0.005 * (crop.data.length - 1)) + 2, "enough voxels at the 99.5th percentile");
 });

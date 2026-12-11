@@ -140,6 +140,22 @@ export const SYNTHSEG_MAX_VOXELS = Math.floor((2 ** 31 - 1) / SYNTHSEG_BYTES_PER
 
 const synthsegPadded = (n) => Math.max(128, Math.ceil(n / 32) * 32);
 
+/**
+ * Whether SynthSeg resamples the image (exes/synthseg volume.rs prepare_at_resolution: a voxel
+ * size other than 1 mm, or any axis spacing outside 0.95–1.05 mm), and the dims it resamples
+ * `size` voxels to (planInputMemory in @neurodesk/synthseg).
+ */
+function synthsegGrid(affine, voxelSizeMm) {
+  const step = spacing(affine);
+  const resample = voxelSizeMm !== 1 || step.some((p) => !(p >= 0.95 && p <= 1.05));
+  const resampled = (size, a) => {
+    const factor = step[a] / voxelSizeMm;
+    const start = -(factor - 1) / (2 * factor);
+    return Math.ceil((start + (1 / factor) * Math.ceil(size * factor) - start) * factor);
+  };
+  return { step, resample, dims: (size) => (resample ? size.map(resampled) : [...size]) };
+}
+
 /** The brain mask's voxel box, or null when the mask is empty. */
 function maskBox(volume, mask) {
   const A = volume.dims;
@@ -163,17 +179,21 @@ function maskBox(volume, mask) {
  */
 export function planSynthsegCrop(volume, mask, { maxVoxels = SYNTHSEG_MAX_VOXELS, voxelSizeMm = 1 } = {}) {
   const A = volume.dims;
-  if (voxelSizeMm !== 1) {
-    // SynthSeg resamples to voxelSizeMm, so its grid cannot be kept: a plain box around the
-    // brain, 10 mm wider on each side, sized as SynthSeg will resample and pad it.
-    const step = spacing(volume.affine);
-    const fits = (size) => size.reduce((n, c, a) => n * synthsegPadded(Math.ceil((c * step[a]) / voxelSizeMm)), 1) <= maxVoxels;
+  const grid = synthsegGrid(volume.affine, voxelSizeMm);
+  if (grid.resample) {
+    // SynthSeg resamples, so its grid cannot be kept: a plain box around the brain, up to 10 mm
+    // wider on each side (less when 10 mm tips it over SynthSeg's padding), sized as SynthSeg will
+    // resample and pad it.
+    const fits = (size) => grid.dims(size).reduce((n, c) => n * synthsegPadded(c), 1) <= maxVoxels;
     if (fits(A)) return "whole";
     const box = maskBox(volume, mask);
     if (!box) return null;
-    const start = box.lo.map((v, a) => Math.max(0, v - Math.ceil(10 / step[a])));
-    const size = box.hi.map((v, a) => Math.min(A[a] - 1, v + Math.ceil(10 / step[a])) - start[a] + 1);
-    return fits(size) ? { start, size } : null;
+    for (const marginMm of [10, 5, 2, 0]) {
+      const start = box.lo.map((v, a) => Math.max(0, v - Math.ceil(marginMm / grid.step[a])));
+      const size = box.hi.map((v, a) => Math.min(A[a] - 1, v + Math.ceil(marginMm / grid.step[a])) - start[a] + 1);
+      if (fits(size)) return { start, size };
+    }
+    return null;
   }
   if (synthsegPadded(A[0]) * synthsegPadded(A[1]) * synthsegPadded(A[2]) <= maxVoxels) return "whole";
   // Each voxel axis: its RAS row and whether SynthSeg flips it.
@@ -217,11 +237,11 @@ export function planSynthsegCrop(volume, mask, { maxVoxels = SYNTHSEG_MAX_VOXELS
  * clipped to the whole image's 0.5th and 99.5th percentiles first and, where the crop holds too
  * few voxels at those values, its outermost voxels are set to them, so that SynthSeg's own
  * percentile rescale of the crop is its rescale of the whole image. Returns the image itself when
- * it already fits, or null when even the smallest crop does not. Needs a 1 mm image on axes
- * aligned to RAS (SynthSeg resamples others, and the alignment would not hold).
+ * it already fits, or null when even the smallest crop does not.
  *
- * With voxelSizeMm other than 1 (SynthSeg resampling, for devices with small GPU buffers; not
- * nm_pipeline's segmentation) the crop is a plain box around the brain, with the same clipping.
+ * Where SynthSeg resamples (an image not at 1 mm, or voxelSizeMm other than 1, a testing setting
+ * for small GPUs that is not nm_pipeline's segmentation), the alignment cannot hold: the crop is
+ * a plain box around the brain, with the same clipping.
  */
 export function cropForSynthseg(volume, mask, { maxVoxels = SYNTHSEG_MAX_VOXELS, voxelSizeMm = 1 } = {}) {
   const plan = planSynthsegCrop(volume, mask, { maxVoxels, voxelSizeMm });
@@ -235,24 +255,29 @@ export function cropForSynthseg(volume, mask, { maxVoxels = SYNTHSEG_MAX_VOXELS,
     const below = Math.floor(position);
     return sorted[below] + (position - below) * (sorted[Math.min(below + 1, sorted.length - 1)] - sorted[below]);
   };
-  const low = percentile(0.5);
-  const high = percentile(99.5);
+  // The crop is float32: compare with the percentiles as float32 stores them.
+  const low = Math.fround(percentile(0.5));
+  const high = Math.fround(percentile(99.5));
   const { start, size } = plan;
   const data = new Float32Array(n);
+  const brain = new Uint8Array(n);
   for (let k = 0, i = 0; k < size[2]; k++) for (let j = 0; j < size[1]; j++) for (let x = 0; x < size[0]; x++, i++) {
     const X = start[0] + x;
     const Y = start[1] + j;
     const Z = start[2] + k;
     const inside = X >= 0 && Y >= 0 && Z >= 0 && X < A[0] && Y < A[1] && Z < A[2];
-    data[i] = inside ? Math.min(high, Math.max(low, volume.data[X + A[0] * (Y + A[1] * Z)])) : low;
+    const at = X + A[0] * (Y + A[1] * Z);
+    data[i] = inside ? Math.min(high, Math.max(low, volume.data[at])) : low;
+    brain[i] = inside && mask.data[at] > 0.5 ? 1 : 0;
   }
   // SynthSeg takes numpy's linear percentiles of the crop: with more than 0.5% of its voxels at
-  // `low` and at `high` (plus one), they land exactly on them.
+  // `low` and at `high` (plus one), they land exactly on them. Only voxels outside the brain
+  // mask are set, from the crop's edges inwards.
   const need = Math.ceil(0.005 * (data.length - 1)) + 2;
   let lacking = need - data.reduce((count, v) => count + (v <= low ? 1 : 0), 0);
-  for (let i = 0; lacking > 0 && i < data.length; i++) if (data[i] > low) { data[i] = low; lacking--; }
+  for (let i = 0; lacking > 0 && i < data.length; i++) if (!brain[i] && data[i] > low) { data[i] = low; lacking--; }
   lacking = need - data.reduce((count, v) => count + (v >= high ? 1 : 0), 0);
-  for (let i = data.length - 1; lacking > 0 && i >= 0; i--) if (data[i] < high) { data[i] = high; lacking--; }
+  for (let i = data.length - 1; lacking > 0 && i >= 0; i--) if (!brain[i] && data[i] < high) { data[i] = high; lacking--; }
   const origin = toWorld(volume.affine, start);
   return { dims: size, affine: volume.affine.map((row, r) => (r < 3 ? [row[0], row[1], row[2], origin[r]] : [...row])), frames: 1, data };
 }

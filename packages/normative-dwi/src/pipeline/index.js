@@ -18,17 +18,21 @@ import { centerOfMass, determinant3, frame, readVolume, selectFrames, spacing, v
 
 export { readVolume, writeNifti } from "./volume.js";
 
-/** The steps in order, with rough weights for one overall progress fraction. */
+/**
+ * The steps in order, with weights for one overall progress fraction: about a tenth of each
+ * step's seconds in the browser (one ADNI session; SynthSeg and the field vary with the device
+ * and the correction).
+ */
 export const STEPS = Object.freeze([
-  { id: "t1-mask", label: "T1 brain mask (SynthStrip, no CSF)", weight: 2 },
-  { id: "t1-n4", label: "T1 bias correction (N4)", weight: 4 },
-  { id: "t1-denoise", label: "T1 denoising (Rician)", weight: 12 },
-  { id: "t1-segment", label: "Tissue probabilities (SynthSeg)", weight: 6 },
-  { id: "dwi-field", label: "Susceptibility field", weight: 4 },
-  { id: "dwi-correct", label: "Eddy currents and motion (shoreline)", weight: 10 },
-  { id: "dwi-fit", label: "DTI and NODDI fits", weight: 8 },
-  { id: "register-fa", label: "FA → T1 (rigid) and the FA channel", weight: 1 },
-  { id: "register-ukb", label: "T1 → UK Biobank template", weight: 8 },
+  { id: "t1-mask", label: "T1 brain mask (SynthStrip, no CSF)", weight: 5 },
+  { id: "t1-n4", label: "T1 bias correction (N4)", weight: 2 },
+  { id: "t1-denoise", label: "T1 denoising (Rician)", weight: 33 },
+  { id: "t1-segment", label: "Tissue probabilities (SynthSeg)", weight: 10 },
+  { id: "dwi-field", label: "Susceptibility field", weight: 5 },
+  { id: "dwi-correct", label: "Eddy currents and motion (shoreline)", weight: 5 },
+  { id: "dwi-fit", label: "DTI and NODDI fits", weight: 24 },
+  { id: "register-fa", label: "FA → T1 (rigid) and the FA channel", weight: 2 },
+  { id: "register-ukb", label: "T1 → UK Biobank template", weight: 20 },
   { id: "resample", label: "Maps to UK Biobank space", weight: 4 },
 ]);
 

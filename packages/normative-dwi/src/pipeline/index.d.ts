@@ -4,7 +4,7 @@ export { readVolume, writeNifti } from "./volume.js";
 export type { Volume } from "./volume.js";
 
 export type StepId = "t1-mask" | "t1-n4" | "t1-denoise" | "t1-segment" | "dwi-field" | "dwi-correct" | "dwi-fit" | "register-fa" | "register-ukb" | "resample";
-/** The steps in order, with rough weights for one overall progress fraction. */
+/** The steps in order, with weights (about a tenth of each step's seconds in the browser) for one overall progress fraction. */
 export const STEPS: ReadonlyArray<{ id: StepId; label: string; weight: number }>;
 export type Correction = "reverse" | "syn" | "none";
 /** The susceptibility corrections: from a reverse-PE b0 (PyHySCO), from the T1 (SyN-SDC), or none. */
@@ -38,7 +38,7 @@ export interface RawTemplates {
 
 /**
  * The injected tools. validation/raw-pipeline/node-tools.mjs is the Node set and
- * apps/normative-dwi/src/raw/tools.js the browser set. Images go in and out as NIfTI bytes or
+ * apps/normative-dwi/src/raw/browser-tools.js the browser set. Images go in and out as NIfTI bytes or
  * voxel arrays, as each signature says.
  */
 export interface RawTools {
