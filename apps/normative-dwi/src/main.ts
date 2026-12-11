@@ -677,9 +677,29 @@ async function loadRaw(files: File[]) {
   ].filter(Boolean).join(" · ");
   $("rawDropZone").classList.add("has-files");
   $("clearRawButton").hidden = false;
+  reportRawFiles();
   const missing = rawMissing();
   status(missing.length ? `Raw data loaded · still needed: ${missing.join("; ")}` : "Raw data loaded · enter age and sex, then compute");
   refreshActions();
+}
+
+/** Forget the raw files and the acquisition fields, which belong to the subject being replaced. */
+function clearRaw() {
+  if (running) return; // e.g. the status-bar Undo after a page drop, during a run
+  rawPicked = [];
+  rawFiles = null;
+  ($("peDirection") as HTMLSelectElement).value = "";
+  ($("readoutTime") as HTMLInputElement).value = "";
+  $("rawFileList").hidden = true;
+  $("rawFileList").textContent = "";
+  $("rawDropZone").classList.remove("has-files");
+  $("clearRawButton").hidden = true;
+  refreshActions();
+}
+
+/** Tell the page drop which raw files are chosen now, so Undo restores them as they were. */
+function reportRawFiles() {
+  $("rawInput").dispatchEvent(new CustomEvent("nd-files", { bubbles: true, detail: { files: rawPicked } }));
 }
 
 /** Preprocess the raw data in the pipeline worker, load its maps, then score them as in the maps mode. */
@@ -776,15 +796,12 @@ bindFileDrop($("rawDropZone"), (files) => {
   void files.then((f) => (f.length ? loadRaw(f) : undefined)).catch((error) => status((error as Error).message, true));
 }, undefined, () => Boolean(running));
 $("clearRawButton").addEventListener("click", () => {
-  if (running) return;
-  rawPicked = [];
-  rawFiles = null;
-  $("rawFileList").hidden = true;
-  $("rawFileList").textContent = "";
-  $("rawDropZone").classList.remove("has-files");
-  $("clearRawButton").hidden = true;
-  refreshActions();
+  clearRaw();
+  reportRawFiles();
 });
+// Raw files add up (data-appends). A whole-window drop replaces the subject:
+// the shell fires nd-replace first, then change with the new files.
+$("rawInput").addEventListener("nd-replace", clearRaw);
 $("cancelButton").onclick = () => {
   exampleControl.cancel();
   running?.abort();
