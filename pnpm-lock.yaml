@@ -11,7 +11,7 @@ importers:
 
   .: {}
 
-  apps/normative-dwi:
+  apps/voxnormweb:
     dependencies:
       '@neurodesk/ants-denoise':
         specifier: workspace:*
@@ -34,9 +34,6 @@ importers:
       '@neurodesk/noddi':
         specifier: workspace:*
         version: link:../../vendor/webapps/packages/noddi
-      '@neurodesk/normative-dwi':
-        specifier: workspace:*
-        version: link:../../packages/normative-dwi
       '@neurodesk/runtime-support':
         specifier: workspace:*
         version: link:../../vendor/webapps/packages/runtime-support
@@ -52,6 +49,9 @@ importers:
       '@neurodesk/synthstrip':
         specifier: workspace:*
         version: link:../../vendor/webapps/packages/synthstrip
+      '@neurodesk/voxnormweb':
+        specifier: workspace:*
+        version: link:../../packages/voxnormweb
       '@neurodesk/webapp-components':
         specifier: workspace:*
         version: link:../../vendor/webapps/packages/components
@@ -75,7 +75,7 @@ importers:
         specifier: ^6.3.2
         version: 6.4.4(@types/node@26.6.11)(jiti@2.7.0)(lightningcss@1.33.0)
 
-  packages/normative-dwi:
+  packages/voxnormweb:
     dependencies:
       '@neurodesk/webapp-components':
         specifier: workspace:*

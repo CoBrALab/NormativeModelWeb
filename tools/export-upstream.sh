@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Make an upstream-ready neurodesk/webapps tree with this app in it, the way
-# the app will be contributed: a real apps/normative-dwi and
-# packages/normative-dwi (no symlinks), the registry patch applied, and
+# the app will be contributed: a real apps/voxnormweb and
+# packages/voxnormweb (no symlinks), the registry patch applied, and
 # pnpm-lock.yaml regenerated. Run the upstream
 # gates there, or open the upstream pull request from it.
 #

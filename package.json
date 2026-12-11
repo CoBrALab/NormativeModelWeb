@@ -1,5 +1,5 @@
 {
-  "name": "normative-model-web",
+  "name": "voxnormweb-workspace",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@11.7.0",
@@ -8,8 +8,8 @@
   },
   "scripts": {
     "link-upstream": "bash tools/link-upstream.sh",
-    "build": "pnpm --filter normative-dwi build",
-    "dev": "pnpm --filter normative-dwi dev",
-    "test": "pnpm --filter @neurodesk/normative-dwi --filter normative-dwi test"
+    "build": "pnpm --filter voxnormweb build",
+    "dev": "pnpm --filter voxnormweb dev",
+    "test": "pnpm --filter @neurodesk/voxnormweb --filter voxnormweb test"
   }
 }
