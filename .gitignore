@@ -7,4 +7,4 @@ benchmark/work/
 private_example/
 
 # Parity fixtures carry UK Biobank-derived model parameters: generate locally, never commit.
-packages/normative-dwi/test/fixtures/
+packages/voxnormweb/test/fixtures/

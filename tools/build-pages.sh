@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Build apps/normative-dwi/dist for GitHub Pages at
-# https://cobralab.github.io/NormativeModelWeb/ (or any base path set in
+# Build apps/voxnormweb/dist for GitHub Pages at
+# https://cobralab.github.io/VoxNormWeb/ (or any base path set in
 # WEBAPPS_BASE_PATH). Leaves the upstreamed app sources untouched.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-base="${WEBAPPS_BASE_PATH:-/NormativeModelWeb/}"
-dist="$root/apps/normative-dwi/dist"
+base="${WEBAPPS_BASE_PATH:-/VoxNormWeb/}"
+dist="$root/apps/voxnormweb/dist"
 
-(cd "$root" && WEBAPPS_BASE_PATH="$base" pnpm --filter normative-dwi build)
+(cd "$root" && WEBAPPS_BASE_PATH="$base" pnpm --filter voxnormweb build)
 
 # Keep GitHub Pages from running Jekyll over the static output.
 : > "$dist/.nojekyll"
@@ -22,8 +22,8 @@ let html = readFileSync(path, "utf8");
 for (const [from, to] of [
   ['data-more-apps-href="../"', 'data-more-apps-href="https://webapps.neurodesk.org/"'],
   [
-    'data-source-href="https://github.com/neurodesk/webapps/tree/main/apps/normative-dwi"',
-    'data-source-href="https://github.com/CoBrALab/NormativeModelWeb"',
+    'data-source-href="https://github.com/neurodesk/webapps/tree/main/apps/voxnormweb"',
+    'data-source-href="https://github.com/CoBrALab/VoxNormWeb"',
   ],
 ]) {
   if (!html.includes(from)) throw new Error(`Expected ${from} in ${path}`);

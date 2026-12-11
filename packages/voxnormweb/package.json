@@ -1,0 +1,44 @@
+{
+  "name": "@neurodesk/voxnormweb",
+  "version": "0.0.20261018",
+  "private": true,
+  "description": "VoxNormWeb's voxelwise normative z-scores (PCNtoolkit BLR models in an nmzarr store) for browsers and the command line",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "voxnormweb": "./bin/voxnormweb.js"
+  },
+  "exports": {
+    ".": "./src/index.js",
+    "./node": "./src/node.js",
+    "./pipeline": "./src/pipeline/index.js",
+    "./pipeline/settings": "./src/pipeline/settings.js",
+    "./pipeline/t1": "./src/pipeline/t1.js",
+    "./synthetic-store": "./src/synthetic-store.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "LICENSE",
+    "NOTICE",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "lint": "for f in src/index.js src/node.js src/synthetic-store.js src/pipeline/*.js bin/voxnormweb.js; do node --check \"$f\" || exit 1; done"
+  },
+  "dependencies": {
+    "@neurodesk/webapp-components": "workspace:*",
+    "fflate": "^0.8.2",
+    "numcodecs": "0.3.2",
+    "zarrita": "^0.7.3"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/neurodesk/webapps.git",
+    "directory": "packages/voxnormweb"
+  }
+}

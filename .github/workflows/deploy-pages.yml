@@ -48,12 +48,12 @@ jobs:
         run: bash tools/link-upstream.sh
       - name: Build GitHub Pages bundle
         env:
-          WEBAPPS_BASE_PATH: /NormativeModelWeb/
+          WEBAPPS_BASE_PATH: /VoxNormWeb/
         run: bash tools/build-pages.sh
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: apps/normative-dwi/dist
+          path: apps/voxnormweb/dist
 
   deploy:
     needs: build
