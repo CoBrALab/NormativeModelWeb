@@ -47,3 +47,22 @@ test("each mode shows its own file box, and the example menu loads into the maps
   const hint = await page.locator("#rawMode > p.nd-hint").evaluate((p) => p.firstChild.textContent.trim());
   expect(hint.length).toBeLessThanOrEqual(90);
 });
+
+test("raw picks add up, and removing them clears the acquisition fields", async ({ page }) => {
+  await page.goto("/");
+  await page.locator("#modeRaw").check();
+  const file = (name, text = "") => ({ name, mimeType: "application/octet-stream", buffer: Buffer.from(text) });
+  const sidecar = JSON.stringify({ PhaseEncodingDirection: "j-", TotalReadoutTime: 0.05 });
+  await page.locator("#rawInput").setInputFiles([file("sub-1_T1w.nii.gz")]);
+  await page.locator("#rawInput").setInputFiles([
+    file("sub-1_dwi.nii.gz"), file("sub-1_dwi.bval", "0 1000 1000"), file("sub-1_dwi.bvec", "1 0 0\n0 1 0\n0 0 1"), file("sub-1_dwi.json", sidecar),
+  ]);
+  await expect(page.locator("#rawFileList")).toContainText("T1: sub-1_T1w.nii.gz");
+  await expect(page.locator("#rawFileList")).toContainText("DWI: sub-1_dwi.nii.gz (3 volumes)");
+  await expect(page.locator("#peDirection")).toHaveValue("j-");
+  await expect(page.locator("#readoutTime")).toHaveValue("0.05");
+  await page.locator("#clearRawButton").click();
+  await expect(page.locator("#rawFileList")).toBeHidden();
+  await expect(page.locator("#peDirection")).toHaveValue("");
+  await expect(page.locator("#readoutTime")).toHaveValue("");
+});
