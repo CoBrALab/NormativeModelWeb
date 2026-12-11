@@ -24,7 +24,7 @@ DATA: only the cases are synthetic. The parameters derive from UK Biobank,
 which is not cleared for redistribution. The output directory is gitignored:
 never commit it.
 
-Usage, with nm_pipeline's env/.venv_nm:
+Usage, with nm_pipeline's env/.venv:
   python -I packages/normative-dwi/validation/make_fixtures.py \\
     --store /scratch/parent41/voxel_nm/Analyses/norm_models_BLR_synthseg/results/models_v03.zarr
 """

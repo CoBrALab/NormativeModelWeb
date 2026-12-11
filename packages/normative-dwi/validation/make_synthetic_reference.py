@@ -25,7 +25,7 @@ Nothing here comes from UK Biobank, so the output is committed. Regenerating
 it in another environment changes the fitted parameters (the L-BFGS-B fit is
 not reproducible across BLAS builds), which does not weaken the test.
 
-Usage, from the repository root, with nm_pipeline's env/.venv_nm:
+Usage, from the repository root, with nm_pipeline's env/.venv:
   python -I packages/normative-dwi/validation/make_synthetic_reference.py [--nm-pipeline DIR]
 """
 

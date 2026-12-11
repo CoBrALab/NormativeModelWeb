@@ -25,7 +25,7 @@
   ],
   "scripts": {
     "test": "node --test test/*.test.js",
-    "lint": "node --check src/index.js && node --check src/node.js && node --check src/synthetic-store.js && node --check bin/normative-dwi.js"
+    "lint": "for f in src/index.js src/node.js src/synthetic-store.js src/pipeline/*.js bin/normative-dwi.js; do node --check \"$f\" || exit 1; done"
   },
   "dependencies": {
     "@neurodesk/webapp-components": "workspace:*",
