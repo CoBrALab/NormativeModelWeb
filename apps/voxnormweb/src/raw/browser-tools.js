@@ -34,6 +34,7 @@ import { SYNTHSEG_BYTES_PER_VOXEL, SYNTHSEG_MAX_VOXELS } from "@neurodesk/voxnor
 import { readVolume, writeNifti } from "@neurodesk/voxnormweb/pipeline";
 import sdcPrior from "./sdc-prior.json";
 import { describePlan, threadPlan } from "./threads.js";
+import { denoiseInSlabs } from "./denoise-slabs.js";
 
 const fetchBytes = async (url, what) => {
   const response = await fetch(url);
@@ -136,8 +137,9 @@ export async function browserTools({ urls, threads = 1, synthsegVoxelSizeMm = 1,
     async n4(image, mask) {
       return (await n4.correct({ image, weight: mask })).corrected;
     },
+    // In z-slabs, up to plan.denoise at once: the one-thread result, faster (denoise-slabs.js).
     async denoise(image, { noiseModel }) {
-      return denoiseOnce(image, noiseModel);
+      return denoiseInSlabs(image, { noiseModel }, { parts: plan.denoise, denoise: (bytes) => denoiseOnce(bytes, noiseModel) });
     },
     async synthseg(image) {
       const model = synthsegManifest.assets.find((entry) => /\.onnx$/.test(entry.filename));
