@@ -14,7 +14,8 @@ import {
   createViewerToolbar,
   ProgressManager,
 } from "@neurodesk/webapp-components/ui";
-import { downloadFile } from "@neurodesk/webapp-components/file-io/download";
+import { downloadBlob, downloadFile } from "@neurodesk/webapp-components/file-io/download";
+import { zipSync } from "fflate";
 import { registerAppAutomation } from "@neurodesk/webapp-components/automation";
 import {
   FIELD_OF_VIEW,
@@ -48,6 +49,8 @@ import {
 import { APP, DEFAULT_STORE_URL, Z_DISPLAY_LIMIT, Z_LIMIT_RANGE, parseZLimit } from "./config.ts";
 import { cachingFetch, clearModelCache, pruneOldCaches } from "./model-store/persistent-cache.ts";
 import { createZViewer } from "./viewer.ts";
+import { acquisitionFromSidecar, addRawFiles, defaultCorrection, missingForRun, sortRawFiles, type Correction, type RawFiles } from "./raw/inputs.ts";
+import { loadTemplates, runRawWorker } from "./raw/pipeline.ts";
 import examples from "../examples.json";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -185,13 +188,15 @@ const markerInputs = () => inputs.filter((i): i is InputMap & { role: Marker } =
 const tissueInput = (name: TissueCovariate) => inputs.find((i) => i.role === name);
 
 function refreshActions() {
-  const ready = !running && storeSource && uiCovariates() && markerInputs().length > 0 && TISSUE_COVARIATES.every(tissueInput);
+  const inputsReady = rawMode() ? rawMissing().length === 0 : markerInputs().length > 0 && TISSUE_COVARIATES.every(tissueInput);
+  const ready = !running && storeSource && uiCovariates() && inputsReady;
   ($("runButton") as HTMLButtonElement).disabled = !ready;
 }
 
 /** While scoring, nothing that feeds the run may change. */
 function setBusy(busy: boolean) {
-  for (const id of ["imageInput", "backgroundInput", "clearBackgroundButton", "storeFolder", "storeUrl", "age", "sex", "clearCacheButton"]) ($(id) as HTMLInputElement).disabled = busy;
+  for (const id of ["imageInput", "backgroundInput", "clearBackgroundButton", "storeFolder", "storeUrl", "age", "sex", "clearCacheButton",
+    "modeRaw", "modeMaps", "rawInput", "clearRawButton", "peDirection", "readoutTime", "correction"]) ($(id) as HTMLInputElement).disabled = busy;
   for (const select of $("mapList").querySelectorAll("select")) select.disabled = busy;
   exampleControl.setDisabled(busy);
   refreshActions();
@@ -606,9 +611,179 @@ async function guardedRun(cov: Covariates, signal?: AbortSignal): Promise<RunRes
   }
 }
 
+// --- Raw DWI + T1 ---------------------------------------------------------------------------
+// The pipeline worker makes the UK Biobank-space maps, which then go through the maps mode's
+// list and scoring as if the user had loaded them; the T1 in UK Biobank space becomes the
+// background, so the z-maps over it show how well the registration went.
+
+const rawMode = () => ($("modeRaw") as HTMLInputElement).checked;
+let rawPicked: File[] = [];
+let rawFiles: RawFiles | null = null;
+const rawSettings = () => {
+  const readout = Number(($("readoutTime") as HTMLInputElement).value);
+  return {
+    direction: ($("peDirection") as HTMLSelectElement).value,
+    readout: Number.isFinite(readout) && readout > 0 ? readout : null,
+    correction: ($("correction") as HTMLSelectElement).value as Correction,
+  };
+};
+function rawMissing(): string[] {
+  return rawFiles ? missingForRun(rawFiles, rawSettings()) : ["the T1 and the DWI series"];
+}
+
+// The inactive panel is hidden and inert, so page drops, the shell's handoff and the example
+// selector reach only the active mode's file input.
+function showMode() {
+  const raw = rawMode();
+  $("rawMode").hidden = !raw;
+  $("rawMode").inert = !raw;
+  $("mapsMode").hidden = raw;
+  $("mapsMode").inert = raw;
+  refreshActions();
+}
+
+/**
+ * Add picked or dropped raw files to the ones already chosen (so anat/ and dwi/ can be picked in
+ * turn), sort them, and fill the acquisition fields from a new series' sidecar.
+ */
+async function loadRaw(files: File[]) {
+  if (running) throw new Error("Wait for the current run to finish, or cancel it.");
+  const all = addRawFiles(rawPicked, files);
+  const counts = new Map<File, number>();
+  for (const file of all) if (/\.bval$/i.test(file.name)) counts.set(file, (await file.text()).trim().split(/\s+/).filter(Boolean).length);
+  const sorted = sortRawFiles(all, counts);
+  if (sorted.sidecar && sorted.sidecar !== rawFiles?.sidecar) {
+    let sidecar: Record<string, unknown> | null = null;
+    try {
+      sidecar = JSON.parse(await sorted.sidecar.text());
+    } catch {
+      status(`${sorted.sidecar.name} is not valid JSON; enter the acquisition fields`, true);
+    }
+    const { direction, readout } = acquisitionFromSidecar(sidecar);
+    if (direction !== null) ($("peDirection") as HTMLSelectElement).value = direction;
+    if (readout !== null) ($("readoutTime") as HTMLInputElement).value = String(readout);
+  }
+  if (sorted.dwi !== rawFiles?.dwi || sorted.reverse !== rawFiles?.reverse) ($("correction") as HTMLSelectElement).value = defaultCorrection(sorted);
+  rawPicked = all;
+  rawFiles = sorted;
+  const line = (label: string, file: File | null, extra = "") => `${label}: ${file ? file.name + extra : "—"}`;
+  const volumes = sorted.bval ? ` (${counts.get(sorted.bval)} volumes)` : "";
+  $("rawFileList").hidden = false;
+  $("rawFileList").textContent = [
+    line("T1", sorted.t1),
+    line("DWI", sorted.dwi, volumes),
+    line("Reverse phase-encoding", sorted.reverse),
+    sorted.unused.length ? `Not used: ${sorted.unused.map((f) => f.name).join(", ")}` : "",
+  ].filter(Boolean).join(" · ");
+  $("rawDropZone").classList.add("has-files");
+  $("clearRawButton").hidden = false;
+  const missing = rawMissing();
+  status(missing.length ? `Raw data loaded · still needed: ${missing.join("; ")}` : "Raw data loaded · enter age and sex, then compute");
+  refreshActions();
+}
+
+/** Preprocess the raw data in the pipeline worker, load its maps, then score them as in the maps mode. */
+async function guardedRaw(cov: Covariates): Promise<RunResult> {
+  if (running) throw new Error("A run is already in progress.");
+  const files = rawFiles;
+  const missing = rawMissing();
+  if (!files || missing.length) throw new Error(`Still needed: ${missing.join("; ")}`);
+  const settings = rawSettings();
+  const controller = new AbortController();
+  running = controller;
+  setBusy(true);
+  progress.begin("Preprocessing the raw data…", { cancellable: true });
+  progress.startTimer();
+  let maps: Record<string, Uint8Array>;
+  try {
+    await ensureStore(); // fail early, before the long run, if the store cannot open
+    status("Loading the UK Biobank templates…");
+    const templates = await loadTemplates(controller.signal);
+    const bytes = async (file: File) => new Uint8Array(await file.arrayBuffer());
+    const result = await runRawWorker({
+      inputs: {
+        t1: await bytes(files.t1!),
+        dwi: await bytes(files.dwi!),
+        bval: await files.bval!.text(),
+        bvec: await files.bvec!.text(),
+        phaseEncodingDirection: settings.direction,
+        totalReadoutTime: settings.readout,
+        correction: settings.correction,
+        ...(settings.correction === "reverse" && files.reverse ? { reverseB0: await bytes(files.reverse), ...(files.reverseBval ? { reverseBval: await files.reverseBval.text() } : {}) } : {}),
+      },
+      templates,
+      signal: controller.signal,
+      onStep: (label, fraction, seconds) => {
+        progress.setProgress(fraction);
+        if (seconds === undefined) status(`${label}…`);
+        else log.log(`${label}: ${seconds.toFixed(0)} s`, "info");
+      },
+      onLog: (line) => log.log(line, "info"),
+    });
+    maps = result.maps;
+    // Testing (?keepIntermediate): the UK Biobank-space maps and every intermediate in one zip.
+    if (result.intermediate) {
+      const entries: Record<string, Uint8Array> = {};
+      for (const [name, value] of Object.entries(result.maps)) entries[`maps_UKB_${name}.nii`] = value;
+      for (const [name, value] of Object.entries(result.intermediate)) {
+        if (typeof value === "string") entries[`intermediate/${name}.mat`] = new TextEncoder().encode(value);
+        else entries[`intermediate/${name}.nii`] = value;
+      }
+      entries["timings.json"] = new TextEncoder().encode(JSON.stringify(result.timings, null, 2));
+      downloadBlob(new Blob([zipSync(entries, { level: 0 }) as Uint8Array<ArrayBuffer>]), "raw_intermediate.zip");
+    }
+    const total = Object.values(result.timings).reduce((a, b) => a + b, 0);
+    log.log(`Preprocessing done in ${(total / 60).toFixed(1)} min`, "info");
+  } catch (error) {
+    const aborted = (error as Error).name === "AbortError";
+    progress.end(aborted ? "Cancelled" : "Failed", { success: false });
+    status(aborted ? "Cancelled" : (error as Error).message, !aborted);
+    setBusy(false);
+    throw error;
+  } finally {
+    // loadMaps and clearMaps refuse during a run; the controls stay disabled until scoring ends.
+    running = null;
+    progress.stopTimer();
+    progress.setCancellable(false);
+  }
+  try {
+    const file = (name: string) => new File([maps[name] as Uint8Array<ArrayBuffer>], `maps_UKB_${name}.nii`);
+    clearMaps();
+    await loadMaps([...MARKERS, ...TISSUE_COVARIATES].filter((name) => maps[name]).map(file));
+    if (maps.t1) setBackground({ ...(await readBackground("maps_UKB_t1.nii", file("t1"))), file: file("t1") });
+  } catch (error) {
+    progress.end("Failed", { success: false });
+    status(`The preprocessed maps did not load: ${(error as Error).message}`, true);
+    setBusy(false);
+    throw error;
+  }
+  return guardedRun(cov);
+}
+
 $("runButton").addEventListener("click", () => {
   const cov = uiCovariates();
-  if (cov) void guardedRun(cov).catch(() => {});
+  if (cov) void (rawMode() ? guardedRaw(cov) : guardedRun(cov)).catch(() => {});
+});
+for (const id of ["modeRaw", "modeMaps"]) $(id).addEventListener("change", showMode);
+for (const id of ["peDirection", "readoutTime", "correction"]) $(id).addEventListener("input", refreshActions);
+$("rawInput").addEventListener("change", (event) => {
+  const target = event.target as HTMLInputElement;
+  const files = Array.from(target.files ?? []);
+  target.value = "";
+  if (files.length) void loadRaw(files).catch((error) => status((error as Error).message, true));
+});
+bindFileDrop($("rawDropZone"), (files) => {
+  void files.then((f) => (f.length ? loadRaw(f) : undefined)).catch((error) => status((error as Error).message, true));
+}, undefined, () => Boolean(running));
+$("clearRawButton").addEventListener("click", () => {
+  if (running) return;
+  rawPicked = [];
+  rawFiles = null;
+  $("rawFileList").hidden = true;
+  $("rawFileList").textContent = "";
+  $("rawDropZone").classList.remove("has-files");
+  $("clearRawButton").hidden = true;
+  refreshActions();
 });
 $("cancelButton").onclick = () => {
   exampleControl.cancel();
@@ -682,6 +857,8 @@ bindFileDrop($("dropZone"), (files) => {
 
 const exampleControl = createExampleSelector({
   examples,
+  // The maps panel only: its file input is the one "Load files…" and "Load folder…" open.
+  scope: $("mapsMode"),
   onStatus: status,
   onLoad: async (_example, { fetchFiles, assertCurrent, signal }) => {
     const files = await fetchFiles();
@@ -724,4 +901,4 @@ window.addEventListener("pagehide", () => {
 void pruneOldCaches();
 await viewer.attach().catch((error) => status(`Viewer unavailable: ${(error as Error).message}`, true));
 applyOverlayStyle(); // the browser may restore the controls on reload
-refreshActions();
+showMode();

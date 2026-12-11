@@ -4,28 +4,35 @@
 //
 // Known departures from nm_pipeline, kept here so the validation report can cite them:
 //   - susceptibility field from PyHySCO (reverse-PE b0) or SyN-SDC (T1), not topup or SynB0-DISCO;
+//   - in the browser, SynthSeg on a brain-sized crop (cropForSynthseg; CSF r 0.993–0.999 with mri_synthseg);
+//     tools may also run SynthSeg at a coarser voxel size (synthsegVoxelSizeMm, for testing on devices
+//     with small GPU buffers), which does not reproduce a01's tissue maps;
 //   - eddy currents and motion by shoreline; its mask is BET f=0.6 on the uncorrected first b0;
 //   - greedy-rs (neurodesk/webapps#1045 or later) in place of C++ Greedy and antsApplyTransforms:
 //     the same registration (a02's NMI rigid; a03's two-channel T1 + FA NCC affine and deformable
 //     stages with fixed and moving masks) and ITK's BSpline/Gaussian interpolators; GenericLabel is
 //     nearest neighbour.
 import { B0_THRESHOLD, firstB0, gradientText, padOddSlices, parseBvals, parseBvecs, parseGradients, peVector, planFits, roundToShells } from "./dwi.js";
-import { normalizeT1, reorientToStd } from "./t1.js";
+import { cropForSynthseg, planSynthsegCrop, SYNTHSEG_BYTES_PER_VOXEL, normalizeT1, reorientToStd } from "./t1.js";
 import { centerOfMass, determinant3, frame, readVolume, selectFrames, spacing, voxelCount, withData, writeNifti } from "./volume.js";
 
 export { readVolume, writeNifti } from "./volume.js";
 
-/** The steps in order, with rough weights for one overall progress fraction. */
+/**
+ * The steps in order, with weights for one overall progress fraction: about a tenth of each
+ * step's seconds in the browser (one ADNI session; SynthSeg and the field vary with the device
+ * and the correction).
+ */
 export const STEPS = Object.freeze([
-  { id: "t1-mask", label: "T1 brain mask (SynthStrip, no CSF)", weight: 2 },
-  { id: "t1-n4", label: "T1 bias correction (N4)", weight: 4 },
-  { id: "t1-denoise", label: "T1 denoising (Rician)", weight: 12 },
-  { id: "t1-segment", label: "Tissue probabilities (SynthSeg)", weight: 6 },
-  { id: "dwi-field", label: "Susceptibility field", weight: 4 },
-  { id: "dwi-correct", label: "Eddy currents and motion (shoreline)", weight: 10 },
-  { id: "dwi-fit", label: "DTI and NODDI fits", weight: 8 },
-  { id: "register-fa", label: "FA → T1 (rigid) and the FA channel", weight: 1 },
-  { id: "register-ukb", label: "T1 → UK Biobank template", weight: 8 },
+  { id: "t1-mask", label: "T1 brain mask (SynthStrip, no CSF)", weight: 5 },
+  { id: "t1-n4", label: "T1 bias correction (N4)", weight: 2 },
+  { id: "t1-denoise", label: "T1 denoising (Rician)", weight: 33 },
+  { id: "t1-segment", label: "Tissue probabilities (SynthSeg)", weight: 10 },
+  { id: "dwi-field", label: "Susceptibility field", weight: 5 },
+  { id: "dwi-correct", label: "Eddy currents and motion (shoreline)", weight: 5 },
+  { id: "dwi-fit", label: "DTI and NODDI fits", weight: 24 },
+  { id: "register-fa", label: "FA → T1 (rigid) and the FA channel", weight: 2 },
+  { id: "register-ukb", label: "T1 → UK Biobank template", weight: 20 },
   { id: "resample", label: "Maps to UK Biobank space", weight: 4 },
 ]);
 
@@ -126,6 +133,12 @@ export async function runRawPipeline({ inputs, templates, tools, onStep = () => 
   intermediate.t1_reorient = t1;
   const t1Mask = await step("t1-mask", async () => withData(t1, Float32Array.from(await tools.synthstrip(t1))));
   intermediate.t1_mask_nocsf = t1Mask;
+  // Tools with a GPU buffer limit (the browser) get SynthSeg's crop: check it fits now, not after
+  // the minutes of N4 and denoising. The T1 keeps its grid through them, so the plan holds.
+  const synthsegLimit = tools.synthsegMaxVoxels && { maxVoxels: tools.synthsegMaxVoxels, voxelSizeMm: tools.synthsegVoxelSizeMm ?? 1 };
+  if (synthsegLimit && !planSynthsegCrop(t1, t1Mask, synthsegLimit)) {
+    throw new Error(`The brain is too large for SynthSeg on this device's GPU (${Math.floor((tools.synthsegMaxVoxels * SYNTHSEG_BYTES_PER_VOXEL) / 2 ** 20)} MiB buffers), even cropped. Use a device whose GPU allows larger buffers.`);
+  }
   const t1N4 = await step("t1-n4", async () => readVolume(await tools.n4(f32(t1), writeNifti(t1Mask, { type: "uint8" }))));
   intermediate.t1_n4 = t1N4;
   const t1Denoised = await step("t1-denoise", async () => readVolume(await tools.denoise(f32(t1N4), { noiseModel: "Rician" })));
@@ -133,7 +146,14 @@ export async function runRawPipeline({ inputs, templates, tools, onStep = () => 
   const t1Norm = normalizeT1(t1Denoised, t1Mask);
   intermediate.t1_norm = t1Norm;
   const tissues = await step("t1-segment", async () => {
-    const posteriors = await tools.synthseg(f32(t1Denoised));
+    // In the browser SynthSeg's GPU buffer holds a brain-sized crop, not a whole head: tools that
+    // set synthsegMaxVoxels get cropForSynthseg's crop, which keeps SynthSeg's grid and rescale.
+    let input = t1Denoised;
+    if (synthsegLimit) {
+      input = cropForSynthseg(t1Denoised, t1Mask, synthsegLimit);
+      if (input !== t1Denoised) onLog(`SynthSeg on a ${input.dims.join("×")} crop around the brain (GPU memory)`);
+    }
+    const posteriors = await tools.synthseg(f32(input));
     // a01: each tissue map resampled linearly onto t1_reorient's grid.
     const out = {};
     for (const [name, key] of [["probGM", "gm"], ["probWM", "wm"], ["probCSF", "csf"]]) {

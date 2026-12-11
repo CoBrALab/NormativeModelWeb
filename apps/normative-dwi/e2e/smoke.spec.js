@@ -31,3 +31,19 @@ test("a map on the wrong grid is named in the status line", async ({ page }) => 
   await expect(page.locator("#statusText")).toContainText("not-a-nifti_FA.nii");
   await expect(page.locator("#runButton")).toBeDisabled();
 });
+
+test("each mode shows its own file box, and the example menu loads into the maps input", async ({ page }) => {
+  await page.goto("/");
+  // Maps mode: the example menu takes over the maps drop box, never the raw one.
+  await page.locator("#exampleControl select").focus();
+  await expect(page.locator("#dropZone")).toHaveClass(/nd-file-merged/);
+  await expect(page.locator("#rawDropZone")).not.toHaveClass(/nd-file-merged/);
+  await expect(page.locator("#rawMode")).toHaveJSProperty("inert", true);
+  // Raw mode: its drop box is visible, and the maps panel cannot take files.
+  await page.locator("#modeRaw").check();
+  await expect(page.locator("#rawDropZone")).toBeVisible();
+  await expect(page.locator("#mapsMode")).toHaveJSProperty("inert", true);
+  await expect(page.locator("#rawMode")).toHaveJSProperty("inert", false);
+  const hint = await page.locator("#rawMode > p.nd-hint").evaluate((p) => p.firstChild.textContent.trim());
+  expect(hint.length).toBeLessThanOrEqual(90);
+});

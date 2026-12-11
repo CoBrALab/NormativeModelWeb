@@ -29,6 +29,21 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
+      # Raw mode's shoreline WebAssembly is built from source (upstream does not commit it), with
+      # upstream's pinned toolchain and the same setup actions its own Pages workflow uses.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Install pinned nightly toolchain
+        run: rustup toolchain install nightly-2025-11-15 --component rust-src --target wasm32-unknown-unknown
+      - name: Install wasm-pack 0.13.1
+        uses: ./vendor/webapps/.github/actions/setup-wasm-pack
+      - name: Set up wasm-opt
+        uses: ./vendor/webapps/.github/actions/setup-wasm-opt
+      - name: Set up wasm-bindgen-cli
+        uses: ./vendor/webapps/.github/actions/setup-wasm-bindgen
+        with:
+          lockfile: vendor/webapps/exes/dwi/Cargo.lock
       - name: Link upstream neurodesk/webapps
         run: bash tools/link-upstream.sh
       - name: Build GitHub Pages bundle
