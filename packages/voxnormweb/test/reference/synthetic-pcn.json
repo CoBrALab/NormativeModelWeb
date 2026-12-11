@@ -9,7 +9,7 @@
   "numpy": "2.5.3",
   "scipy": "1.18.1",
   "seed": 20261208,
-  "command": "python -I packages/normative-dwi/validation/make_synthetic_reference.py"
+  "command": "python -I packages/voxnormweb/validation/make_synthetic_reference.py"
  },
  "marker": "synthetic",
  "family": {

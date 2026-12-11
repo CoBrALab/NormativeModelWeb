@@ -11,6 +11,7 @@ upstream="$root/vendor/webapps"
 # and untracked changesets before updating the submodule and applying the
 # current patch (leaves gitignored node_modules and built WASM intact).
 if [ -e "$upstream/.git" ] && ! git -C "$upstream" apply --check -R "$root/upstream/registry.patch" 2>/dev/null; then
+  echo "link-upstream: registry.patch not applied; resetting vendor/webapps (local edits there are discarded)" >&2
   git -C "$upstream" checkout -- .
   git -C "$upstream" clean -fd -- .changeset
 fi
