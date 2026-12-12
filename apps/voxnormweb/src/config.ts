@@ -17,6 +17,17 @@ export const Z_DISPLAY_LIMIT = 3;
 /** Bounds of a user-set display limit. */
 export const Z_LIMIT_RANGE = Object.freeze({ min: 0.5, max: 20 });
 
+/**
+ * A thread budget for raw-data preprocessing (Advanced settings → Threads): a whole number from 1
+ * to the threads the device reports, or null. An empty box means the default, all of them.
+ */
+export function parseThreads(text: string, hardware: number): number | null {
+  const most = Number.isInteger(hardware) && hardware >= 1 ? hardware : 1;
+  if (text.trim() === "") return most;
+  const value = Number(text.trim());
+  return Number.isInteger(value) && value >= 1 && value <= most ? value : null;
+}
+
 /** A display limit (|z| where the colour saturates) from the viewer's box, or null unless within Z_LIMIT_RANGE. */
 export function parseZLimit(text: string): number | null {
   const value = Number(text.trim());

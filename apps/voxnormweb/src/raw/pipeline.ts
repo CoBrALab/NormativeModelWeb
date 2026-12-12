@@ -46,6 +46,7 @@ function urls() {
     n4Module: `${base}n4/n4-bias.mjs`,
     shorelineThreads: `${base}shoreline-wasm/threads/shoreline_wasm.js`,
     shorelineSingle: `${base}shoreline-wasm/single/shoreline_wasm.js`,
+    greedyThreads: `${base}greedy-wasm/greedy_rs_wasm.js`,
     bet: `${base}bet/bet.wasm`,
     mindgrab: `${base}mindgrab/`,
     fitWorker: absolute(fitWorker),
@@ -69,10 +70,14 @@ function testSettings() {
   return { ...(size >= 1 && size <= 3 ? { synthsegVoxelSizeMm: size } : {}), keepIntermediate: params.has("keepIntermediate") };
 }
 
-/** Runs the raw pipeline in its worker. onStep gets each step's label as it starts and the overall fraction done. */
-export function runRawWorker({ inputs, templates, signal, onStep, onLog }: {
+/**
+ * Runs the raw pipeline in its worker on at most `threads` CPU threads (see threads.js). onStep
+ * gets each step's label as it starts and the overall fraction done.
+ */
+export function runRawWorker({ inputs, templates, threads, signal, onStep, onLog }: {
   inputs: RawInputs;
   templates: Templates;
+  threads: number;
   signal: AbortSignal;
   onStep: (label: string, fraction: number, seconds?: number) => void;
   onLog: (line: string) => void;
@@ -108,6 +113,6 @@ export function runRawWorker({ inputs, templates, signal, onStep, onLog }: {
       finish();
       reject(new Error(event.message || "The pipeline worker failed."));
     };
-    worker.postMessage({ urls: urls(), inputs, templates, settings: testSettings() });
+    worker.postMessage({ urls: urls(), inputs, templates, settings: { ...testSettings(), threads } });
   });
 }

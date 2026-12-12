@@ -3,6 +3,8 @@
 //   shoreline-wasm/ shoreline's two builds (packages/shoreline/wasm, gitignored upstream): built
 //                   with its build:wasm when missing, which needs rustup with nightly-2025-11-15
 //                   and wasm-pack (the Pages workflow installs them)
+//   greedy-wasm/    greedy's threaded build (packages/greedy/wasm, gitignored upstream), built the
+//                   same way when missing; with wasm-bindgen-rayon's worker helper beside it
 //   bet/            BET's WebAssembly
 import { access, cp, mkdir, rm } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
@@ -25,10 +27,19 @@ async function stage(name, source, files) {
 
 await stage("n4", beside("@neurodesk/n4/module", "./"), ["n4-bias.mjs", "n4-bias.wasm"]);
 await stage("bet", beside("@neurodesk/brain-extraction/bet", "../wasm/"), ["bet.wasm", "LICENSE"]);
-// Built only when missing, so machines without Rust can reuse a copy; raw mode cannot work without it.
-const shoreline = beside("@neurodesk/shoreline", "../wasm/");
-const outputs = ["single", "threads"].flatMap((build) => [`${build}/shoreline_wasm.js`, `${build}/shoreline_wasm_bg.wasm`]);
-if (!(await Promise.all(outputs.map((file) => exists(new URL(file, shoreline))))).every(Boolean)) {
-  execFileSync(process.execPath, [fileURLToPath(beside("@neurodesk/shoreline", "../scripts/build-wasm.mjs"))], { stdio: "inherit" });
+/**
+ * Stages a Rust package's wasm/ (gitignored upstream) as public/<name>/, built with the package's
+ * build-wasm.mjs first when any of `files` is missing. Built only when missing, so machines
+ * without Rust can reuse a copy; raw mode cannot work without these.
+ */
+async function stageWasm(name, specifier, files) {
+  const wasm = beside(specifier, "../wasm/");
+  if (!(await Promise.all(files.map((file) => exists(new URL(file, wasm))))).every(Boolean)) {
+    execFileSync(process.execPath, [fileURLToPath(beside(specifier, "../scripts/build-wasm.mjs"))], { stdio: "inherit" });
+  }
+  await stage(name, wasm);
 }
-await stage("shoreline-wasm", shoreline);
+
+await stageWasm("shoreline-wasm", "@neurodesk/shoreline", ["single", "threads"].flatMap((build) => [`${build}/shoreline_wasm.js`, `${build}/shoreline_wasm_bg.wasm`]));
+// Threads > 1 load greedy's threaded build by URL; one thread runs the bundled single-threaded build.
+await stageWasm("greedy-wasm", "@neurodesk/greedy", ["greedy_rs_wasm.js", "greedy_rs_wasm_bg.wasm"]);
